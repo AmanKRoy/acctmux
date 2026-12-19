@@ -3,3 +3,6 @@ node_modules/
 *.env
 PROJECT.md
 NEXT-SESSION.md
+
+# third-party repos cloned for study (never commit or publish)
+inspo/

@@ -8,5 +8,5 @@ export default [
     languageOptions: { ecmaVersion: 2024, sourceType: "module", globals: { ...globals.node, fetch: "readonly" } },
     rules: { "no-unused-vars": ["error", { argsIgnorePattern: "^_", caughtErrors: "none" }] },
   },
-  { ignores: ["node_modules/"] },
+  { ignores: ["node_modules/", "inspo/"] },
 ];
