@@ -13,6 +13,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 - A tool listed twice by one upstream is offered once. Before, the duplicate counted as a name clash, so even a single upstream's tool was exposed as `<upstream>__<name>`. Tools are now checked one by one when an upstream loads: a tool without a usable name or input schema is dropped with one warning, a bad `outputSchema` or `description` is removed. (The MCP SDK already refuses a `tools/list` reply whose shape is invalid; that makes the one upstream unavailable, not the others.)
+- `acctmux init` writes the config and token through a flushed temp file that is hard-linked into place, so a crash never leaves a half-written file, and a symlink at either path (a dangling one included) is never followed or replaced. The token is written before the config, and a kept token file that other users can read is called out.
 - A child's stderr is decoded as one UTF-8 stream, so a multi-byte character split across two chunks is no longer garbled in logs and login detection, and the kept tail never starts with half a surrogate pair.
 - A half-open probe that never settles no longer keeps its member out of rotation for good: it is treated as lost after the upstream's `callTimeoutMs` plus 60 s.
 - A quota error from a call that was already running no longer drops another call's half-open probe on the same member.

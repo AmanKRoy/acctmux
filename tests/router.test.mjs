@@ -1521,6 +1521,43 @@ describe("acctmux init", () => {
     assert.ok(r.stdout.includes("http://[::1]:19000/mcp"));
   });
 
+  test("refuses a dangling symlink at the config path and does not create its target", () => {
+    const home = fs.mkdtempSync(path.join(TMP, "init-"));
+    const dir = path.join(home, ".config", "acctmux");
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(home, "elsewhere.json");
+    fs.symlinkSync(target, path.join(dir, "config.json"));
+    const r = initRun(["--no-auth"], home);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /already exists; not overwriting/);
+    assert.equal(fs.existsSync(target), false);
+  });
+
+  test("a dangling symlink at the token path is not followed", () => {
+    const home = fs.mkdtempSync(path.join(TMP, "init-"));
+    const target = path.join(home, "stolen-token");
+    fs.symlinkSync(target, path.join(home, "tok"));
+    const r = initRun(["--token-file", path.join(home, "tok")], home);
+    assert.equal(fs.existsSync(target), false, "nothing written through the link");
+    assert.match(r.stdout, /kept the existing token file/);
+  });
+
+  test("a kept token file that others can read is called out", () => {
+    const home = fs.mkdtempSync(path.join(TMP, "init-"));
+    const tok = path.join(home, ".config", "acctmux", "token");
+    fs.mkdirSync(path.dirname(tok), { recursive: true });
+    fs.writeFileSync(tok, "x".repeat(64), { mode: 0o644 });
+    fs.chmodSync(tok, 0o644);
+    const r = initRun([], home);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /readable by other users and the router refuses it until you run chmod 600/);
+  });
+
+  test("leaves no temp files behind", () => {
+    const r = initRun([]);
+    assert.deepEqual(fs.readdirSync(path.dirname(r.cfg)).sort(), ["config.json", "token"]);
+  });
+
   test("refuses to overwrite an existing config and leaves it untouched", () => {
     const first = initRun([]);
     const before = fs.readFileSync(first.cfg, "utf8");
