@@ -57,3 +57,26 @@ test("a tools value that is not a list gives no tools and a warning", () => {
   assert.deepEqual(sanitizeTools("up6", undefined, (...a) => warnings.push(a.join(" "))), []);
   assert.equal(warnings.length, 1);
 });
+
+test("tailText keeps the end and never starts with half a surrogate pair", async () => {
+  const { tailText } = await import("../lib/util.mjs");
+  assert.equal(tailText("abcdef", 3), "def");
+  assert.equal(tailText("ab", 3), "ab");
+  const s = "x😀y";
+  assert.equal(s.length, 4);
+  assert.equal(tailText(s, 2), "y", "the low surrogate of 😀 is dropped");
+  assert.equal(tailText(s, 3), "😀y");
+});
+
+test("a multi-byte character split across stderr chunks survives setEncoding", async () => {
+  const { PassThrough } = await import("node:stream");
+  const p = new PassThrough();
+  p.setEncoding("utf8");
+  let out = "";
+  p.on("data", (d) => { out += d; });
+  const bytes = Buffer.from("é😀", "utf8");
+  for (const b of bytes) p.write(Buffer.from([b]));
+  p.end();
+  await new Promise((r) => p.on("end", r));
+  assert.equal(out, "é😀");
+});
