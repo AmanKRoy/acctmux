@@ -36,6 +36,11 @@ tools/call  -> {account='default', ...args} -> child(account).request(tools/call
 - **Lazy children**: `children: Map<account, {client, timer, busy}>`. First call spawns (`entry.ready` promise is
   stored synchronously so concurrent first calls share one spawn). `busy` counter prevents idle-kill mid-call;
   `arm()` re-arms an unref'd timer after each call.
+- **Process groups (Linux)**: each child starts as `setsid <command> <args>`, so it leads its own process group (setsid
+  execs in place, so the SDK's pid is the group id). `closeEntry()` closes the client, then sends SIGTERM to the rest of the
+  group and SIGKILL 2 s later. This stops the real server that `npx`, `uvx` or `sh -c` start one level down, which the SDK
+  (it signals only the direct pid) would leave orphaned. Shutdown does the same, and kills the groups of children still
+  closing after 3 s. Without `/usr/bin/setsid` (or off Linux) only the direct child is stopped, as before.
 - **Tool cache**: right after the port opens the router loads every upstream in the background: it spawns the default account (then others, within a time budget of three connect timeouts, if it cannot start), runs `tools/list`, copies server
   info + instructions, and keeps it warm (idle-killed like any other). Not refreshed until restart (see limits).
 - **No output validation**: results are forwarded with `client.request(..., CallToolResultSchema)` rather than

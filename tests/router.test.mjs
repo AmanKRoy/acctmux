@@ -665,6 +665,37 @@ describe("interactive-login detection", () => {
   });
 });
 
+describe("process groups", { skip: process.platform !== "linux" && "setsid is Linux only" }, () => {
+  const alive = (pid) => { try { process.kill(pid, 0); } catch { return false; } try { return !/^\d+ \(.*\) Z/.test(fs.readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; } };
+  const waitFor = async (fn, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (fn()) return true; await new Promise((r) => setTimeout(r, 50)); } return fn(); };
+
+  test("an idle-killed child takes its grandchildren with it", async () => {
+    const pidFile = path.join(TMP, `grandchild-${Date.now()}.pid`);
+    const r = await startRouter({ idleMs: 400, upstreams: [fake("fk", { command: "sh", args: ["-c", `sleep 300 & echo $! > ${pidFile}; exec "${process.execPath}" "${FAKE}"`], accounts: ["a"] })] });
+    assert.equal((await r.who("whoami")).profile, null);
+    const gc = Number(fs.readFileSync(pidFile, "utf8"));
+    assert.ok(alive(gc), "grandchild runs while the child is up");
+    await waitFor(() => /idle-kill fk a/.test(r.log()), 5000);
+    assert.ok(await waitFor(() => !alive(gc), 5000), "grandchild is gone after idle-kill");
+  });
+
+  test("router shutdown stops the grandchildren too", async () => {
+    const pidFile = path.join(TMP, `grandchild-sd-${Date.now()}.pid`);
+    const r = await startRouter({ upstreams: [fake("fk", { command: "sh", args: ["-c", `sleep 300 & echo $! > ${pidFile}; exec "${process.execPath}" "${FAKE}"`], accounts: ["a"] })] });
+    await r.who("whoami");
+    const gc = Number(fs.readFileSync(pidFile, "utf8"));
+    r.proc.kill("SIGTERM");
+    await r.exited;
+    assert.ok(await waitFor(() => !alive(gc), 3000), "grandchild is gone after the router stops");
+  });
+
+  test("a missing command fails to start with an error that names it", async () => {
+    const r = await startRouter({ upstreams: [fake("fk", { command: "/nonexistent/acctmux-test-cmd" })] }, { expectReady: false });
+    assert.notEqual(await r.exited, 0);
+    assert.match(r.log(), /child stderr fk a ".*acctmux-test-cmd.*No such file/);
+  });
+});
+
 describe("multiple upstreams", () => {
   test("prefix always keeps exposed names stable when an upstream loads late; conditional names flip", async () => {
     const two = { accounts: ["x"], defaultAccount: "x", env: { FAKE_START_DELAY: "1500" } };
