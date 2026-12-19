@@ -320,6 +320,24 @@ describe("policy", () => {
     assert.doesNotMatch(ok.stderr, /must not contain/);
   });
 
+  test("policy null, a string env and a non-string sdkRoot or socket are refused; auth null means no auth", () => {
+    const r = checkConfig("bad-types", { sdkRoot: 5, socket: 7, upstreams: [fake("fk", { policy: null, env: "A=1", accounts: { a: { env: "x" } } })] });
+    assert.equal(r.status, 1);
+    for (const re of [/upstream fk: policy: must be an object/, /\(fk\): "env" must be an object/, /\(fk\): "accounts.a.env" must be an object/, /sdkRoot must be a directory path, got 5/, /socket must be a file path, got 7/]) assert.match(r.stderr, re);
+    const ok = checkConfig("auth-null", { auth: null, tcp: false, upstreams: [fake("fk")] });
+    assert.doesNotMatch(ok.stderr, /"auth" must be/);
+  });
+
+  test("a JSON syntax error does not echo the config text", () => {
+    const cfgPath = path.join(TMP, "bad-json.json");
+    fs.writeFileSync(cfgPath, '{"upstreams": [{"env": {"TOKEN": ntn_secretvalue123}}]}');
+    fs.chmodSync(cfgPath, 0o600);
+    const r = spawnSync(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, ACCTMUX_CONFIG: cfgPath }, encoding: "utf8", timeout: 10000 });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /bad config .*bad-json.json/);
+    assert.doesNotMatch(r.stderr, /secretvalue/);
+  });
+
   test("warmup must name a tool", () => {
     const r = checkConfig("bad-warmup", { upstreams: [fake("fk", { warmup: { arguments: {} } })] });
     assert.equal(r.status, 1);
@@ -693,6 +711,7 @@ describe("process groups", { skip: process.platform !== "linux" && "setsid is Li
     const r = await startRouter({ upstreams: [fake("fk", { command: "/nonexistent/acctmux-test-cmd" })] }, { expectReady: false });
     assert.notEqual(await r.exited, 0);
     assert.match(r.log(), /child stderr fk a ".*acctmux-test-cmd.*No such file/);
+    assert.match(r.log(), /base load failed fk a setsid: failed to execute .*acctmux-test-cmd/, "the reason is the error, not \"Connection closed\"");
   });
 });
 
@@ -1646,7 +1665,7 @@ describe("acctmux init", () => {
     fs.chmodSync(tok, 0o644);
     const r = initRun([], home);
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /readable by other users and the router refuses it until you run chmod 600/);
+    assert.match(r.stdout, /other users can read or write it, and the router refuses it until you run chmod 600/);
   });
 
   test("leaves no temp files behind", () => {

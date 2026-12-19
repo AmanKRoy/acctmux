@@ -19,15 +19,17 @@ Env: ACCTMUX_{CONFIG,PORT,IDLE_MS,MAX_BODY,SOCKET,TOKEN}`);
 }
 
 const { state } = await import("./lib/runtime.mjs");
-const { loadAttempt, anyLoaded, closeEntry, killGroup } = await import("./lib/workers.mjs");
+const { loadAttempt, anyLoaded, closeEntry, signalGroup } = await import("./lib/workers.mjs");
 const { serve } = await import("./lib/http.mjs");
 
 const servers = [];
 const shutdown = () => {
   const kids = [...state.values()].flatMap((s) => [...s.children.values()]);
-  Promise.all([...kids.map(closeEntry), ...servers.map((sv) => new Promise((r) => sv.close(r)))]).then(() => process.exit(0));
-  // A child that is slow to close still has its process group stopped before the router exits.
-  setTimeout(() => { for (const e of kids) killGroup(e.pid); process.exit(0); }, 3000).unref();
+  const groups = kids.map((e) => e.pid).filter(Boolean);
+  // Exit once children and listeners are closed and no child process group is left; otherwise SIGKILL the groups at 3 s.
+  Promise.all([...kids.map(closeEntry), ...servers.map((sv) => new Promise((r) => sv.close(r)))])
+    .then(() => { if (!groups.some((g) => signalGroup(g, 0))) process.exit(0); });
+  setTimeout(() => { for (const g of groups) signalGroup(g, "SIGKILL"); process.exit(0); }, 3000);
 };
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);

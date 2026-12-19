@@ -27,6 +27,8 @@ test("each kind of bad input schema or name drops the tool", () => {
     { name: "n4", inputSchema: { type: "object", properties: "abc" } },
     { name: "n5", inputSchema: { type: "object", properties: {}, required: "q" } },
     { name: "n6", inputSchema: { type: "object", properties: {}, required: [1] } },
+    { name: "fake\n2026-01-01T00:00:00Z auth required x", inputSchema: obj },
+    { name: "has space", inputSchema: obj },
   ];
   assert.deepEqual(sanitizeTools("up2", bad, () => {}), []);
 });
