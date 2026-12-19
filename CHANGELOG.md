@@ -8,6 +8,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - Pools no longer move a call to another member when the picked member needs a login (at start or mid-call, for any tool). The call returns that member's login message, so a logged-out account is noticed instead of being quietly replaced. The member's failure stays cached, so later calls skip it until its backoff ends.
 
 ### Added
+- Strict config check: an unknown key in any section is refused with a "did you mean" hint (keys starting with `_`, `//` or `$` stay free for comments), `warmup` must name a tool, and every problem in the config, pools included, is listed at once instead of only the first. **Upgrade note:** a config that holds a misspelled or unsupported key now fails to start; the message names the key.
+- Upstream names may no longer contain `__` or start or end with `_`, since they are joined as `<upstream>__<tool>`. **Upgrade note:** rename such an upstream.
 - Upstream setting `prefix`: `"always"` exposes every tool and prompt as `<upstream>__<name>` from the start, so names stay stable when another upstream loads later. The default `"conditional"` keeps today's names and is documented to change when a clashing upstream finishes loading.
 - A warning at load when a pool's `failoverMatch` also matches common login errors (`401`, `invalid_grant`, ...), which would cool a logged-out member as if it were out of quota.
 

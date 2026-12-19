@@ -2,6 +2,9 @@
 
 The router reads `$ACCTMUX_CONFIG`, or `~/.config/acctmux/config.json`. With no file it prints an example and exits; there are no built-in upstreams. See `config.example.json` (generic), `config.google.example.json`, `config.multi.example.json` and `config.pool.example.json`. A given key replaces the default; omitted keys keep it. Numeric options (`port`, `idleMs`, `maxBody`, `connectTimeoutMs`, `loadWaitMs`, `failTtlMs`, `accountPollMs`, `sessionTtlMs`, `maxSessions`) must be positive numbers.
 
+
+The config is checked strictly at startup. Every problem is listed at once, then the router exits. A key the router does not know, in any section (top level, an upstream, `accounts`, `authRequired`, `warmup`, `policy`, a pool or its `usage`), is an error with a "did you mean" hint, so a misspelling such as `failoverMach` is not silently ignored. Keys starting with `_`, `//` or `$` are allowed for comments and `$schema`.
+
 | Key | Meaning |
 |---|---|
 | `connectTimeoutMs`, `failTtlMs` | Child start timeout (default 15000 ms; one shared deadline bounds the first `tools/list` and `prompts/list`, 100 pages at most; warm-up has its own timeout) and how long a start failure is cached (default 30000 ms; each further failure in a row doubles the time, up to 10 minutes, and a success resets it). |
@@ -13,7 +16,7 @@ The router reads `$ACCTMUX_CONFIG`, or `~/.config/acctmux/config.json`. With no 
 | `auth` | `{tokenFile}` or `{token}`: require `Authorization: Bearer <token>` on every request. Env `ACCTMUX_TOKEN` overrides. Token files must be mode 600; tokens need 16+ characters. Default: no auth. |
 | `selector` | Name of the added tool argument (default `account`); must be an identifier (letters, digits, `_`, not starting with a digit). Also settable per upstream; an upstream whose tools already have an argument with that name is refused at load, with a message telling you to rename the selector. |
 | `sdkRoot` | Directory whose `node_modules` provides `@modelcontextprotocol/server`, `/client` and `/node` (SDK v2). Default: acctmux's own dependency. Needed only for a copy of `router.mjs` and `lib/` that has no `node_modules` next to it; the router refuses to start if it finds no SDK. |
-| `upstreams` | List of upstream MCP servers. Each is an object and needs a unique `name` matching `[A-Za-z0-9_-]+`, a `command` and `accounts`, or `"preset": "google-workspace"` to start from the Google values (any key you set replaces the preset's; `env` is replaced as a whole, not merged, so keep `BROWSER` and `XDG_CURRENT_DESKTOP` if you override it). |
+| `upstreams` | List of upstream MCP servers. Each is an object and needs a unique `name` matching `[A-Za-z0-9_-]+` without `__` and without a leading or trailing `_` (clashing tools are exposed as `<upstream>__<tool>`), a `command` and `accounts`, or `"preset": "google-workspace"` to start from the Google values (any key you set replaces the preset's; `env` is replaced as a whole, not merged, so keep `BROWSER` and `XDG_CURRENT_DESKTOP` if you override it). |
 
 ## Presets
 `{"preset": "<name>"}` starts an upstream from built-in values; any key you set replaces the preset's. The upstream is named after the preset unless you set `name`. `acctmux init --preset <name>` writes such a config.

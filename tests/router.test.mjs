@@ -269,6 +269,71 @@ describe("policy", () => {
     assert.match(r.stderr, /"instructionsOverride" must be a string/);
   });
 
+  const checkConfig = (name, config) => {
+    const cfgPath = path.join(TMP, `${name}.json`);
+    fs.writeFileSync(cfgPath, JSON.stringify({ port: 1, sdkRoot: SDK_ROOT, ...config }));
+    fs.chmodSync(cfgPath, 0o600);
+    return spawnSync(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, HOME: TMP, ACCTMUX_CONFIG: cfgPath }, encoding: "utf8", timeout: 10000 });
+  };
+
+  test("unknown keys are refused in every section, with a did-you-mean hint, and all errors are listed at once", () => {
+    const r = checkConfig("unknown-keys", {
+      prot: 1,
+      _comment: "free",
+      $schema: "x",
+      upstreams: [
+        fake("fk", { idleTimout: 5, callTimeoutMs: -1, accounts: { a: { env: {}, evn: {} } }, warmup: { tool: "whoami", args: {} }, authRequired: { mach: "x", message: "m" }, policy: { "*": { deny: [], alow: [] } },
+          pools: { p: { members: ["a"], failoverMach: "quota", failoverMatch: "quota", tools: ["whoami"] } } }),
+        fake("fk2", { prefx: "always" }),
+      ],
+    });
+    assert.equal(r.status, 1);
+    const want = [
+      /^unknown key "prot" \(did you mean "port"\?\)$/m,
+      /upstreams\[0\] \(fk\): unknown key "idleTimout"$/m,
+      /upstreams\[0\] \(fk\): "callTimeoutMs" must be a positive number/,
+      /upstreams\[0\] \(fk\): accounts.a: unknown key "evn" \(did you mean "env"\?\)/,
+      /upstreams\[0\] \(fk\): warmup: unknown key "args"/,
+      /upstreams\[0\] \(fk\): authRequired: unknown key "mach" \(did you mean "match"\?\)/,
+      /upstream fk: policy "\*": unknown key "alow" \(did you mean "allow"\?\)/,
+      /upstreams\[1\] \(fk2\): unknown key "prefx" \(did you mean "prefix"\?\)/,
+    ];
+    for (const re of want) assert.match(r.stderr, re);
+    assert.doesNotMatch(r.stderr, /_comment|\$schema/);
+  });
+
+  test("pool keys are checked and pool errors are listed with the other config errors", () => {
+    const r = checkConfig("unknown-pool-keys", { tcp: false, upstreams: [fake("fk", { accounts: ["a", "b"], pools: { p: { members: ["a", "b"], failoverMach: "quota", failoverMatch: "quota", tools: ["whoami"], usage: { url: "https://x.test", keyFile: "/k", used: "u", limit: "l", tll: 5 } } } })] });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /upstream fk: pool "p": unknown key "failoverMach" \(did you mean "failoverMatch"\?\)/);
+    assert.match(r.stderr, /upstream fk: pool "p": usage: unknown key "tll"/);
+    assert.match(r.stderr, /nothing to listen on/, "a top-level error is listed too");
+  });
+
+  test("upstream names with __ or an edge underscore are refused", () => {
+    for (const n of ["a__b", "_a", "a_"]) {
+      const r = checkConfig(`name-${n}`, { upstreams: [fake(n)] });
+      assert.equal(r.status, 1, n);
+      assert.match(r.stderr, /must not contain "__" or start or end with "_"/, n);
+    }
+    const ok = checkConfig("name-ok", { upstreams: [fake("a_b-c"), fake("x", { prefix: "always", accounts: ["x"], defaultAccount: "x" })], port: 0 });
+    assert.doesNotMatch(ok.stderr, /must not contain/);
+  });
+
+  test("warmup must name a tool", () => {
+    const r = checkConfig("bad-warmup", { upstreams: [fake("fk", { warmup: { arguments: {} } })] });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /"warmup" must be an object with a tool name/);
+  });
+
+  test("the shipped example configs pass the strict key check", () => {
+    for (const f of fs.readdirSync(path.join(HERE, "..")).filter((x) => /^config\..*\.json$/.test(x))) {
+      const ex = JSON.parse(fs.readFileSync(path.join(HERE, "..", f), "utf8"));
+      const r = checkConfig(`example-${f}`, { ...ex, port: 1, tcp: false });
+      assert.doesNotMatch(r.stderr, /unknown key/, f);
+    }
+  });
+
   test("requireAccount makes the selector required and refuses calls without it", async () => {
     const r = await startRouter({ upstreams: [fake("fk", { requireAccount: true })] });
     const t = (await r.tools()).find((x) => x.name === "whoami");
