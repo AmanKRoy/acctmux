@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- Pools no longer move a call to another member when the picked member needs a login (at start or mid-call, for any tool). The call returns that member's login message, so a logged-out account is noticed instead of being quietly replaced. The member's failure stays cached, so later calls skip it until its backoff ends.
+
+### Added
+- A warning at load when a pool's `failoverMatch` also matches common login errors (`401`, `invalid_grant`, ...), which would cool a logged-out member as if it were out of quota.
+
+### Fixed
+- A half-open probe that never settles no longer keeps its member out of rotation for good: it is treated as lost after the upstream's `callTimeoutMs` plus 60 s.
+- A quota error from a call that was already running no longer drops another call's half-open probe on the same member.
+
 ## [0.1.2] - 2026-11-22
 
 ### Changed

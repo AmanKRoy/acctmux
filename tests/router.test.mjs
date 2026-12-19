@@ -972,14 +972,17 @@ describe("account pools", () => {
     const r = await startRouter({ upstreams: [fake("fk", { authRequired: { resultMatch: "ACTION REQUIRED", message: 'Account "{account}" needs a login.' }, defaultAccount: "a", accounts: { a: { env: {} }, b: { env: { FAKE_AUTH_RESULT: "1" } }, c: { env: { FAKE_ERROR_FILE: f.c } } }, pools: { p: P({ members: ["b", "c"], tools: ["whoami"] }) } })] });
     const res = await r.call("echo", { account: "p", text: "x" });
     assert.equal(res.result.isError, true);
-    assert.equal(res.result.content[0].text, 'Account "b" needs a login.');
+    assert.match(res.result.content[0].text, /^Account "b" needs a login\./);
     assert.deepEqual(await served(r), ["b"], "echo is not in pool.tools, so it must not run on c after reaching b");
   });
 
-  test("a login failure mid-call moves on to the next member when the tool is in pool.tools", async () => {
+  test("a login failure mid-call is reported for the picked member even when the tool is in pool.tools", async () => {
     const f = files();
     const r = await startRouter({ upstreams: [fake("fk", { authRequired: { resultMatch: "ACTION REQUIRED", message: 'Account "{account}" needs a login.' }, defaultAccount: "a", accounts: { a: { env: {} }, b: { env: { FAKE_AUTH_RESULT: "1" } }, c: { env: { FAKE_ERROR_FILE: f.c } } }, pools: { p: P({ members: ["b", "c"], tools: ["whoami"] }) } })] });
-    assert.equal(await prof(r), "c");
+    const res = await r.call("whoami", { account: "p" });
+    assert.equal(res.result.isError, true);
+    assert.match(res.result.content[0].text, /^Account "b" needs a login\.\n\(Pool "p" picked "b"/);
+    assert.deepEqual(await served(r), ["b"], "the call was not sent to c");
     assert.equal(await prof(r), "c", "b stays out while its failure is cached");
   });
 

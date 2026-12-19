@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { loadUsage, loadPools, memberState, pickMember, noMemberMessage, callPool } from "../lib/pool.mjs";
+import { loadUsage, loadPools, memberState, pickMember, noMemberMessage, callPool, PROBE_GRACE_MS } from "../lib/pool.mjs";
 
 const TTL = 1000;
 const upstream = (pools) => ({ name: "up", accounts: ["a", "b", "c"], defaultAccount: "a", policy: {}, pools });
@@ -29,8 +29,22 @@ describe("pool selection", () => {
     const s = st(), p = pool(), now = 10000;
     s.cool.set("a", { until: now - 1, probing: false });
     const first = pickMember(s, p, "search", ["a"], new Set(), TTL);
-    assert.deepEqual(first, { member: "a", probe: true });
+    assert.deepEqual([first.member, first.probe], ["a", true]);
     assert.equal(pickMember(s, p, "search", ["a"], new Set(), TTL), null, "concurrent call skips the probing member");
+  });
+
+  test("a probe that never settles is declared lost after callTimeoutMs plus grace, and the member is picked again", () => {
+    const s = st(), p = pool();
+    s.u.callTimeoutMs = 1000;
+    s.cool.set("a", { until: Date.now() - 1, probing: false });
+    const first = pickMember(s, p, "search", ["a"], new Set(), TTL);
+    assert.equal(first.probe, true);
+    assert.equal(pickMember(s, p, "search", ["a"], new Set(), TTL), null, "probe still live");
+    s.cool.get("a").probeAt -= 1000 + PROBE_GRACE_MS;
+    const staleAt = s.cool.get("a").probeAt;
+    const again = pickMember(s, p, "search", ["a"], new Set(), TTL);
+    assert.equal(again?.member, "a", "stale probe no longer blocks the member");
+    assert.ok(again.probeAt > staleAt, "a fresh probe replaced the lost one");
   });
 
   test("a member at or above skipAbovePct of its quota is skipped", () => {
@@ -73,6 +87,18 @@ describe("pool config validation", () => {
     rejects({ strategy: "random" }, /strategy must be/);
     rejects({ members: ["a", "nope"] }, /unknown member account "nope"/);
     rejects({ strategy: "most-remaining" }, /needs a usage block/);
+  });
+  test("a failoverMatch that also matches login errors is warned about, a quota-only one is not", () => {
+    const err = console.error;
+    let msg = "";
+    console.error = (...m) => { msg += m.join(" ") + "\n"; };
+    try {
+      pool({ failoverMatch: "401|quota" });
+      assert.match(msg, /failoverMatch "401\|quota" also matches login errors such as "401 Unauthorized"/);
+      msg = "";
+      pool({ failoverMatch: "usage limit exceeded|quota" });
+      assert.equal(msg, "");
+    } finally { console.error = err; }
   });
   test("loadUsage fills defaults and refuses a bad URL", () => {
     const u = loadUsage({ url: "https://x.test/u", keyFile: "/k", used: "a.b", limit: "c" }, "pool", (m) => { throw new Error(m); });
@@ -119,6 +145,52 @@ describe("callPool", () => {
     assert.deepEqual(calls, ["a", "b"]);
     assert.match(out.content[0].text, /No member of pool "p" can take this call/);
     assert.match(out.content[0].text, /Last error \(from "b"\): Failed to start/);
+  });
+
+  test("a login failure on the picked member is reported for that member and never moved to another, even for a retry-listed tool", async () => {
+    const s = st(), p = pool({ members: ["a", "b"] });
+    const login = { upstream: false, auth: true, result: { isError: true, content: [{ type: "text", text: 'Account "a" needs a login.' }] } };
+    const { out, calls } = await run(s, p, { a: login, b: { upstream: true, result: ok("b") } });
+    assert.deepEqual(calls, ["a"], "zero calls to b");
+    assert.equal(out.isError, true);
+    assert.match(out.content[0].text, /^Account "a" needs a login\.\n\(Pool "p" picked "a"/);
+    assert.equal(s.cool.get("a"), undefined, "a login failure is not treated as quota exhaustion");
+  });
+
+  test("a login failure at start (cached AuthError) is not moved on either", async () => {
+    const s = st(), p = pool({ members: ["a", "b"] });
+    const login = { upstream: false, started: false, auth: true, result: { isError: true, content: [{ type: "text", text: "login" }] } };
+    const { calls } = await run(s, p, { a: login, b: { upstream: true, result: ok("b") } }, { name: "write" });
+    assert.deepEqual(calls, ["a"]);
+  });
+
+  test("a probe that got a login failure ends, so the member is not stuck as probing", async () => {
+    const s = st(), p = pool({ members: ["a"] });
+    s.cool.set("a", { until: Date.now() - 1, probing: false });
+    await run(s, p, { a: { upstream: false, auth: true, result: { isError: true, content: [{ type: "text", text: "login" }] } } });
+    assert.equal(s.cool.get("a").probing, false);
+  });
+
+  test("a quota error from a call already in flight extends the cooldown without dropping a running probe", async () => {
+    const s = st(), p = pool({ members: ["a"] });
+    const gates = [];
+    const forward = () => new Promise((r) => gates.push(r));
+    const ctx = { forward, failTtlMs: TTL };
+    const x = callPool(ctx, s, p, { name: "search" }, {}, {});
+    await new Promise((r) => setImmediate(r));
+    s.cool.set("a", { until: Date.now() - 1, probing: false });
+    const y = callPool(ctx, s, p, { name: "search" }, {}, {});
+    await new Promise((r) => setImmediate(r));
+    assert.equal(gates.length, 2);
+    assert.equal(s.cool.get("a").probing, true, "y is the probe");
+    gates[0]({ upstream: true, result: quota });
+    await x;
+    assert.equal(s.cool.get("a").probing, true, "x's quota error kept y's probe");
+    assert.ok(s.cool.get("a").until > Date.now());
+    gates[1]({ upstream: true, result: ok("a") });
+    await y;
+    assert.equal(s.cool.get("a").probing, false);
+    assert.ok(s.cool.has("a"), "still cooling: x extended the cooldown");
   });
 
   test("a tool denied for the pool is refused without calling anyone", async () => {
