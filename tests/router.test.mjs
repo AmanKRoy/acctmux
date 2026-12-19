@@ -594,6 +594,27 @@ describe("interactive-login detection", () => {
 });
 
 describe("multiple upstreams", () => {
+  test("prefix always keeps exposed names stable when an upstream loads late; conditional names flip", async () => {
+    const two = { accounts: ["x"], defaultAccount: "x", env: { FAKE_START_DELAY: "1500" } };
+    const r = await startRouter({ loadWaitMs: 200, upstreams: [fake("one", { prefix: "always" }), fake("two", { ...two, prefix: "always" })] });
+    const before = (await r.tools()).map((t) => t.name);
+    assert.ok(before.includes("one__whoami") && !before.some((n) => n.startsWith("two__")), "two has not loaded yet");
+    await new Promise((res) => setTimeout(res, 2500));
+    const after = (await r.tools()).map((t) => t.name);
+    assert.ok(after.includes("one__whoami") && after.includes("two__whoami"));
+    assert.equal((await r.who("one__whoami", { account: "b" })).profile, "b");
+    const c = await startRouter({ loadWaitMs: 200, upstreams: [fake("one"), fake("two", two)] });
+    assert.ok((await c.tools()).some((t) => t.name === "whoami"), "conditional: unique while two is loading");
+    await new Promise((res) => setTimeout(res, 2500));
+    assert.ok((await c.tools()).some((t) => t.name === "one__whoami"), "conditional: flips once two loads (documented limitation)");
+  });
+
+  test("prefix must be always or conditional", async () => {
+    const r = await startRouter({ upstreams: [fake("one", { prefix: "sometimes" })] }, { expectReady: false });
+    assert.notEqual(await r.exited, 0);
+    assert.match(r.log(), /"prefix" must be "always" or "conditional"/);
+  });
+
   test("colliding names are prefixed, unique names are not", async () => {
     const r = await startRouter({ upstreams: [fake("one", { env: { FAKE_EXTRA: "only_one" } }), fake("two", { accounts: ["x"], defaultAccount: "x", env: { FAKE_EXTRA: "only_two" } })] });
     const names = (await r.tools()).map((t) => t.name);

@@ -52,6 +52,7 @@ The `github` preset also denies `delete_file` and `merge_pull_request`; set `pol
   If the upstream also deletes the account's token (google-workspace-mcp does), the account drops out of the scan, and the router keeps returning the same message instead of "Unknown account" until the account is back.
   The `google-workspace` preset sets this and sets `BROWSER=true` and `XDG_CURRENT_DESKTOP=X-Generic`. The first is read by the `open` package the upstream uses; the second makes `xdg-open` ignore GNOME, KDE and XFCE specific openers (`gio`, `kde-open`, `exo-open`) that do not look at `$BROWSER`. Note that `envPass` includes `XDG_.*`, which would pass the real desktop name through, so the preset's `env` value is what overrides it. If you write your own Google upstream, set both, or a login window can still open on those desktops.
 - `policy`: `{ "<account>" | "*": { allow?: [tools], deny?: [tools] } }`. `deny` lists add up (a `*` deny can never be lifted for one account); an account's `allow` replaces the `*` allow. Denied calls return an error and never reach the upstream. A tool denied for every account is hidden from `tools/list`.
+- `prefix`: `"conditional"` (default) or `"always"`. How tool and prompt names are exposed when several upstreams run; see "Several upstreams".
 - `pools`: optional account pools, see below.
 
 ## Account pools
@@ -130,6 +131,7 @@ Tested against real accounts. Working example: `config.multi.example.json`.
 ## Several upstreams
 Each upstream keeps its own accounts, children, idle timers and policy. The router merges their tool lists. A tool name offered by more than one upstream is exposed as
 `<upstream>__<tool>` for every upstream that offers it; unique names stay unchanged. Each tool's selector enum lists only the accounts of the upstream that serves it.
+Clashes are counted among the upstreams that have loaded, because tool lists are only known after a child starts. So with the default `"prefix": "conditional"` a name can change while the router runs: `search` becomes `a__search` once a second upstream with a `search` tool finishes loading, and a client that allow-listed `search` stops matching. Set `"prefix": "always"` on an upstream to expose all of its tools and prompts as `<upstream>__<name>` from the start, so its names never change. Upstreams with `"always"` do not count towards clashes of the others.
 If an upstream fails to start, the others keep working and the router retries it on a later request.
 `config.multi.example.json` shows google-workspace-mcp plus taylorwilsdon's `workspace-mcp` side by side.
 
