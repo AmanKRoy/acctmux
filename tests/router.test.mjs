@@ -471,6 +471,13 @@ describe("policy", () => {
     assert.match(r.log(), /child stderr fk a "fake: cannot start, bad config"/);
   });
 
+  test("a tool listed twice by one upstream is offered once, under its own name", async () => {
+    const r = await startRouter({ upstreams: [fake("one", { env: { FAKE_DUP_TOOL: "1" } })] });
+    const tools = await r.tools();
+    assert.deepEqual(tools.filter((t) => t.name.endsWith("echo")).map((t) => [t.name, t.description]), [["echo", "echo text"]]);
+    assert.match(r.log(), /upstream one tool "echo" is listed twice \(the first one is kept\); it is not offered/);
+  });
+
   test("an upstream whose tools/list never ends is cut off at the page cap", async () => {
     const r = await startRouter({ connectTimeoutMs: 5000, upstreams: [fake("fk", { accounts: ["a"], env: { FAKE_INFINITE_CURSOR: "1" } })] }, { expectReady: false });
     assert.notEqual(await r.exited, 0);
