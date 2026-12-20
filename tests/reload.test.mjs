@@ -8,7 +8,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { diff, childKey, spawnSpec } from "../lib/reload.mjs";
 import { loadConfig, ConfigInvalid } from "../lib/config.mjs";
-import { mergePools } from "../lib/reloader.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROUTER = path.join(HERE, "..", "router.mjs");
@@ -16,6 +15,15 @@ const FAKE = path.join(HERE, "fake-upstream.mjs");
 const SDK_ROOT = process.env.TEST_SDK_ROOT || path.join(HERE, "..");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "acctmux-reload-"));
 const running = [];
+// lib/reloader.mjs pulls in lib/runtime.mjs, which loads the operator's config on import (and exits without one): point it at a fixture.
+const BOOT = path.join(TMP, "boot.json");
+fs.writeFileSync(BOOT, JSON.stringify({ upstreams: [{ name: "fx", command: process.execPath, accounts: ["a"] }] }), { mode: 0o600 });
+const prevEnv = { c: process.env.ACCTMUX_CONFIG, t: process.env.ACCTMUX_TOKEN };
+process.env.ACCTMUX_CONFIG = BOOT;
+delete process.env.ACCTMUX_TOKEN;
+const { mergePools } = await import("../lib/reloader.mjs");
+if (prevEnv.c === undefined) delete process.env.ACCTMUX_CONFIG; else process.env.ACCTMUX_CONFIG = prevEnv.c;
+if (prevEnv.t !== undefined) process.env.ACCTMUX_TOKEN = prevEnv.t;
 after(() => { for (const p of running) p.kill("SIGKILL"); fs.rmSync(TMP, { recursive: true, force: true }); });
 
 const freePort = () => new Promise((res) => { const s = net.createServer().listen(0, "::1", () => { const p = s.address().port; s.close(() => res(p)); }); });
