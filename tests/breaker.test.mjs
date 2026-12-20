@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Breaker, loadBreaker, isUpstreamFailure, withBreaker, breakerOf } from "../lib/breaker.mjs";
+import { Breaker, loadBreaker, isUpstreamFailure, withBreaker, breakerOf, PROBE_GRACE_MS } from "../lib/breaker.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROUTER = path.join(HERE, "..", "router.mjs");
@@ -156,14 +156,81 @@ describe("Breaker (unit)", () => {
       const first = b.admit("a");
       clock.t += 1000;
       const second = b.admit("a");
-      assert.ok(first.probe && second.probe && first.probeAt !== second.probeAt, verdict);
-      if (verdict === "success") b.success("a", first.probeAt);
-      else if (verdict === "failure") b.failure("a", first.probeAt, "late");
-      else b.release("a", first.probeAt);
+      assert.ok(first.probe && second.probe && first.probeId !== second.probeId, verdict);
+      if (verdict === "success") b.success("a", first.probeId);
+      else if (verdict === "failure") b.failure("a", first.probeId, "late");
+      else b.release("a", first.probeId);
       assert.equal(b.admit("a").ok, false, `${verdict}: the replacement probe still owns the slot`);
-      b.success("a", second.probeAt);
+      b.success("a", second.probeId);
       assert.deepEqual(b.admit("a"), { ok: true, probe: false }, `${verdict}: the live probe closes it`);
     }
+  });
+
+  test("a replaced probe failing after its successor closed the breaker leaves no stale count", () => {
+    const { b, clock } = mk(2);
+    b.failure("a", false); b.failure("a", false);
+    clock.t += 1000;
+    const first = b.admit("a");
+    b.probeLostMs = 500;
+    clock.t += 1000;
+    const second = b.admit("a");
+    b.success("a", second.probeId);
+    assert.equal(b.keys.size, 0);
+    b.failure("a", first.probeId, "late");
+    assert.equal(b.keys.size, 0, "a verdict of a replaced probe creates no entry");
+    assert.deepEqual(b.admit("a"), { ok: true, probe: false });
+  });
+
+  test("verdicts of a forgotten incarnation (a retired child) are ignored", () => {
+    const { b, clock } = mk(1);
+    const gen = b.genOf("a");
+    b.forget("a");
+    b.failure("a", false, "late", gen);
+    assert.equal(b.keys.size, 0, "a late failure does not poison the replacement");
+    b.failure("a", false);
+    const gen2 = b.genOf("a");
+    b.success("a", false, gen);
+    assert.equal(b.admit("a").ok, false, "a late success does not clear it either");
+    clock.t += 1000;
+    const probe = b.admit("a");
+    b.forget("a");
+    b.failure("a", probe.probeId, "late", gen2);
+    b.release("a", probe.probeId, gen2);
+    assert.equal(b.keys.size, 0);
+  });
+
+  test("a slow probe is not replaced after the cooldown, only after probeLostMs", () => {
+    const { b, clock } = mk(1);
+    b.probeLostMs = 5000;
+    b.failure("a", false);
+    clock.t += 1000;
+    assert.ok(b.admit("a").probe);
+    clock.t += 3000;
+    assert.equal(b.admit("a").ok, false, "still within the call deadline");
+    assert.ok(b.peek("a")?.probing);
+    clock.t += 2000;
+    assert.ok(b.admit("a").probe, "lost after the deadline");
+  });
+
+  test("breakerOf derives the lost-probe window from callTimeoutMs", () => {
+    const u = { name: "u", callTimeoutMs: 1000, breaker: { failures: 1, cooldownMs: 100 } };
+    const s = { u };
+    assert.equal(breakerOf(s).probeLostMs, 1000 + PROBE_GRACE_MS);
+    u.callTimeoutMs = 5000;
+    assert.equal(breakerOf(s).probeLostMs, 5000 + PROBE_GRACE_MS, "a callTimeoutMs change applies without resetting the counts");
+  });
+
+  test("probe tokens survive a wall clock stepping backwards", () => {
+    const { b, clock } = mk(1);
+    b.failure("a", false);
+    clock.t += 1000;
+    const first = b.admit("a");
+    clock.t -= 1;
+    b.probeLostMs = 0; // force replacement
+    const second = b.admit("a");
+    assert.notEqual(first.probeId, second.probeId);
+    b.failure("a", first.probeId, "late");
+    assert.equal(b.admit("a").ok, false, "the replacement still owns the slot");
   });
 
   test("a straggler failing while open does not extend the pause", () => {
