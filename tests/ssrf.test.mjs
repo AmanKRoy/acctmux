@@ -116,3 +116,67 @@ test("safeFetch: a public-looking name that redirects to loopback is refused per
     await closeAll(hop.s);
   } finally { await closeAll(target.s); }
 });
+
+test("classify decodes IPv4 embedded in 6to4, Teredo, ISATAP, SIIT and NAT64, and blocks special-purpose ranges", () => {
+  const blocked = [
+    "2002:7f00:1::1", "2002:a00:1::", "2002:a9fe:a9fe::1", "2001:0:808:808:0:0:80ff:fffe", "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    "2606:4700::5efe:7f00:1", "2606:4700::200:5efe:a00:1", "::ffff:0:7f00:1", "64:ff9b:1::1", "64:ff9b::a9fe:a9fe",
+    "100::1", "2001:1::1", "2001:20::1", "2001:2f::1", "3fff::1", "3fff:fff::1", "fc00::5efe:808:808",
+    "192.31.196.5", "192.52.193.9", "192.175.48.1",
+  ];
+  for (const ip of blocked) assert.ok(classify(ip), `${ip} should be blocked`);
+  const open = ["2002:808:808::1", "::ffff:0:808:808", "2606:4700::5efe:808:808", "3fff:1000::1", "2001:4860:4860::8888", "192.31.197.1", "192.175.49.1"];
+  for (const ip of open) assert.equal(classify(ip), null, `${ip} should be allowed`);
+});
+
+test("guardedLookup calls back once, honours family, and still checks every address", async () => {
+  const resolve = stub({ "dual.test": ["8.8.8.8", "2606:4700:4700::1111"], "bad.test": ["8.8.8.8", "10.0.0.1"] });
+  const call = (host, opts) => new Promise((res) => { let n = 0; const r = []; guardedLookup({ resolve })(host, opts, (...a) => { r.push(a); if (++n === 1) setTimeout(() => res(r), 10); else res(r); }); });
+  const v6 = await call("dual.test", { family: 6, all: true });
+  assert.equal(v6.length, 1);
+  assert.deepEqual(v6[0][1].map((x) => x.address), ["2606:4700:4700::1111"]);
+  assert.deepEqual((await call("dual.test", { family: "IPv4" }))[0].slice(1), ["8.8.8.8", 4]);
+  const bad = await call("bad.test", { family: 4 });
+  assert.equal(bad.length, 1);
+  assert.ok(bad[0][0] instanceof SsrfError);
+  assert.ok((await call("dual.test", { family: 6, all: false })).length === 1);
+});
+
+test("safeFetch: cross-origin redirects keep only safe headers; Host and friends are never forwarded", async () => {
+  const seen = {};
+  const b = await listen((req, res) => { seen.b = req.headers; res.end("b"); });
+  const a = await listen((req, res) => {
+    seen.a = req.headers;
+    res.writeHead(302, { Location: `http://127.0.0.1:${b.port}/` }).end();
+  });
+  try {
+    const headers = new Headers({ Authorization: "Bearer S", "X-Api-Key": "k", "User-Agent": "ua/1", Accept: "text/plain", Host: "evil.example", "Transfer-Encoding": "chunked", Connection: "upgrade" });
+    await safeFetch(`http://127.0.0.1:${a.port}/`, { headers }, { allowHosts: ["127.0.0.1"] });
+    assert.equal(seen.a.host, `127.0.0.1:${a.port}`);
+    assert.equal(seen.a.authorization, "Bearer S");
+    assert.equal(seen.b.host, `127.0.0.1:${b.port}`);
+    assert.equal(seen.b["user-agent"], "ua/1");
+    assert.equal(seen.b.accept, "text/plain");
+    for (const h of ["authorization", "x-api-key", "transfer-encoding"]) assert.equal(seen.b[h], undefined, h);
+    assert.notEqual(seen.b.connection, "upgrade");
+  } finally { await closeAll(a.s, b.s); }
+});
+
+test("safeFetch: 307/308 with a body is not resent to another origin; plain-object headers work; abort and deadline stop it", async () => {
+  const b = await listen((req, res) => res.end("b"));
+  const a = await listen((req, res) => {
+    if (req.url === "/slow") return; // never answers
+    res.writeHead(req.url === "/r308" ? 308 : 307, { Location: `http://127.0.0.1:${b.port}/` }).end();
+  });
+  const opts = { allowHosts: ["127.0.0.1"] };
+  try {
+    await rejects(safeFetch(`http://127.0.0.1:${a.port}/r307`, { method: "POST", body: "payload", headers: { "Content-Type": "text/plain" } }, opts), /another origin/);
+    await rejects(safeFetch(`http://127.0.0.1:${a.port}/r308`, { method: "PUT", body: "payload" }, opts), /another origin/);
+    assert.equal((await safeFetch(`http://127.0.0.1:${a.port}/r307`, { method: "GET" }, opts)).body.toString(), "b");
+    await assert.rejects(safeFetch(`http://127.0.0.1:${a.port}/slow`, {}, { ...opts, deadlineMs: 150 }));
+    const ac = new AbortController();
+    const p = safeFetch(`http://127.0.0.1:${a.port}/slow`, { signal: ac.signal }, opts);
+    setTimeout(() => ac.abort(), 50);
+    await assert.rejects(p);
+  } finally { await closeAll(a.s, b.s); }
+});
