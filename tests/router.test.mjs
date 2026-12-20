@@ -62,7 +62,8 @@ async function startRouter(config, { expectReady = true, token, headers = {}, en
   let id = 0;
   const rpc = async (method, params = {}) => {
     const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) });
-    return parseMessage(await r.text());
+    const text = await r.text();
+    try { return parseMessage(text); } catch (e) { throw new Error(`${method}: HTTP ${r.status}, body ${JSON.stringify(text.slice(0, 200))}: ${e.message}\nrouter log:\n${log.slice(-1500)}`); }
   };
   const call = async (name, args = {}) => {
     const body = await rpc("tools/call", { name, arguments: args });

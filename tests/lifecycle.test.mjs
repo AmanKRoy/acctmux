@@ -240,7 +240,7 @@ async function startRouter(config, { env = {}, expectReady = true } = {}) {
 const pidsOf = (f) => fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map(Number);
 
 describe("shutdown and startup failure (routers)", () => {
-  test("a failed start with a SIGTERM-resistant descendant does not leave it behind when the router gives up", async () => {
+  test("a failed start with a SIGTERM-resistant descendant does not leave it behind when the router gives up", { skip: process.platform !== "linux" && "process groups are only used on Linux" }, async () => {
     const f = path.join(TMP, "stubborn-fail");
     const r = await startRouter({ upstreams: [fake("fk", { accounts: ["a"], env: { FAKE_FAIL_START: "1", FAKE_STUBBORN: f } })] }, { expectReady: false });
     try {
@@ -249,7 +249,7 @@ describe("shutdown and startup failure (routers)", () => {
     } finally { for (const pid of fs.existsSync(f) ? pidsOf(f) : []) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
   });
 
-  test("shutdown also stops the group of a child that had already closed", async () => {
+  test("shutdown also stops the group of a child that had already closed", { skip: process.platform !== "linux" && "process groups are only used on Linux" }, async () => {
     const f = path.join(TMP, "stubborn-stop");
     const r = await startRouter({ upstreams: [fake("fk", { accounts: ["a"], env: { FAKE_STUBBORN: f } })] });
     try {
