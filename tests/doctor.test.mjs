@@ -76,6 +76,12 @@ test("doctor ignores an invalid ACCTMUX_DOCTOR_TIMEOUT_MS with a warning", () =>
   assert.match(r.err, /ACCTMUX_DOCTOR_TIMEOUT_MS.*positive integer/);
 });
 
+test("doctor ignores an ACCTMUX_DOCTOR_TIMEOUT_MS that setTimeout cannot hold", () => {
+  const r = doctor({ upstreams: [up({ accounts: ["a"] })] }, { ACCTMUX_DOCTOR_TIMEOUT_MS: "2147483648" });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.err, /ACCTMUX_DOCTOR_TIMEOUT_MS.*at most 2147483647/);
+});
+
 test("SIGINT stops doctor and every child it started", async () => {
   const pids = path.join(TMP, "pids-int");
   const file = path.join(TMP, "cfg-int.json");

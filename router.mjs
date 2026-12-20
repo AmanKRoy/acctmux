@@ -21,10 +21,10 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(`${PKG.name} ${PKG.version}
 Usage: ${PKG.name} [--help] [--version]
        ${PKG.name} doctor   (start every account once, list its tools, print OK or FAIL per account; exit 1 on any failure)
-       ${PKG.name} init [--preset NAME] [--accounts a,b] [--no-auth]   (write a starter config and token; see docs/SETUP-FOR-AGENTS.md)
-       ${PKG.name} connect <client> [--uninstall] [--dry-run]   (add or remove acctmux in a client's MCP config)
-Config: $ACCTMUX_CONFIG or ~/.config/acctmux/config.json (see config.example.json)
-Env: ACCTMUX_{CONFIG,PORT,IDLE_MS,MAX_BODY,SOCKET,TOKEN}`);
+       ${PKG.name} init [--preset NAME[,NAME]] [--accounts a,b] [--no-auth] [--port N] [--config FILE] [--token-file FILE]   (write a starter config and token; see docs/SETUP-FOR-AGENTS.md)
+       ${PKG.name} connect <client> [--uninstall] [--dry-run] [--force] [--config FILE]   (add or remove acctmux in a client's MCP config)
+Config: $ACCTMUX_CONFIG or ~/.config/acctmux/config.json (see config.example.json). SIGHUP reloads it without a restart.
+Env: ACCTMUX_{CONFIG,PORT,IDLE_MS,MAX_BODY,SOCKET,TOKEN}, ACCTMUX_DOCTOR_TIMEOUT_MS (per-account start limit of doctor, default 15000)`);
   process.exit(0);
 }
 

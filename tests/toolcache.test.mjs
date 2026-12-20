@@ -69,6 +69,15 @@ describe("toolsTtlMs config", () => {
     assert.match(e[0], /"toolsTtlMs" must be a positive number/);
   });
 
+  test("must be whole milliseconds that setTimeout can hold", () => {
+    const e = [];
+    assert.equal(loadToolsTtl(2 ** 31 - 1, (m) => e.push(m)), 2 ** 31 - 1);
+    assert.deepEqual(e, []);
+    for (const bad of [2 ** 31, 1e300, Infinity, 1.5, 0.4]) loadToolsTtl(bad, (m) => e.push(m));
+    assert.equal(e.length, 5);
+    assert.match(e[0], /whole, at most 2147483647/);
+  });
+
   test("the router refuses a bad value", async () => {
     const r = await startRouter({ upstreams: [fake("fk", { toolsTtlMs: -1 })] }, { expectReady: false });
     assert.notEqual(await r.exited, 0);

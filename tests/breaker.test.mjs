@@ -322,6 +322,11 @@ describe("loadBreaker (config)", () => {
   test("bad values are reported", () => {
     assert.match(errs({ failures: 0 }).e[0], /failures must be a positive integer/);
     assert.match(errs({ cooldownMs: -1 }).e[0], /cooldownMs must be a positive number/);
+    assert.match(errs({ cooldownMs: 2 ** 31 }).e[0], /cooldownMs must be a positive number of milliseconds \(whole, at most 2147483647\)/);
+    assert.match(errs({ cooldownMs: 1.5 }).e[0], /cooldownMs/);
+    assert.match(errs({ cooldownMs: Infinity }).e[0], /cooldownMs/);
+    assert.match(errs({ failures: 1e300 }).e[0], /failures must be a positive integer/);
+    assert.deepEqual(errs({ failures: 1, cooldownMs: 2 ** 31 - 1 }).e, []);
     assert.match(errs({ faliures: 3 }).e[0], /unknown key "faliures" \(did you mean "failures"\?\)/);
     assert.match(errs("yes").e[0], /must be true, false or an object/);
   });
