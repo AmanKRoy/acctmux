@@ -100,3 +100,6 @@ async function handle(m) {
 }
 
 readline.createInterface({ input: process.stdin }).on("line", (l) => { if (l.trim()) handle(JSON.parse(l)); }).on("close", () => process.exit(0));
+// Die with the parent even if stdin stays open (e.g. parent SIGKILLed while a sibling holds the pipe).
+const parentPid = process.ppid;
+setInterval(() => { if (process.ppid !== parentPid || process.ppid === 1) process.exit(0); }, 1000).unref();

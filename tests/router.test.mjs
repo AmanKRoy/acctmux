@@ -41,7 +41,7 @@ async function startRouter(config, { expectReady = true, token, headers = {}, en
   const file = path.join(TMP, `cfg-${port}.json`);
   fs.writeFileSync(file, JSON.stringify({ port, sdkRoot: SDK_ROOT, ...config }));
   fs.chmodSync(file, configMode);
-  const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, HOME: TMP, ACCTMUX_CONFIG: file, ...env }, stdio: ["ignore", "ignore", "pipe"] });
+  const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, ACCTMUX_EXIT_WITH_PARENT: "1", HOME: TMP, ACCTMUX_CONFIG: file, ...env }, stdio: ["ignore", "ignore", "pipe"] });
   let log = "";
   proc.stderr.on("data", (d) => { log += d; });
   const exited = Promise.race([
@@ -214,7 +214,7 @@ describe("policy", () => {
     const file = path.join(home, relConfig);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify({ port, upstreams: [fake("fk")] }));
-    const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
+    const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, ACCTMUX_EXIT_WITH_PARENT: "1", HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
     running.push(proc);
     let log = "";
     proc.stderr.on("data", (d) => { log += d; });
@@ -234,7 +234,7 @@ describe("policy", () => {
 
   test("with no config file the router explains what to create and exits", async () => {
     const home = fs.mkdtempSync(path.join(TMP, "home-"));
-    const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
+    const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, ACCTMUX_EXIT_WITH_PARENT: "1", HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
     running.push(proc);
     let log = "";
     proc.stderr.on("data", (d) => { log += d; });

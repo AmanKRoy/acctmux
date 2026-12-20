@@ -23,7 +23,7 @@ const writeCfg = (config) => {
   fs.writeFileSync(file, JSON.stringify({ sdkRoot: SDK_ROOT, ...config }), { mode: 0o600 });
   return file;
 };
-const baseEnv = (file, env = {}) => ({ PATH: process.env.PATH, HOME: TMP, ACCTMUX_CONFIG: file, ...env });
+const baseEnv = (file, env = {}) => ({ PATH: process.env.PATH, ACCTMUX_EXIT_WITH_PARENT: "1", HOME: TMP, ACCTMUX_CONFIG: file, ...env });
 
 // Runs the router just to see whether the config loads; returns exit status and stderr.
 function tryConfig(config, env = {}) {

@@ -24,7 +24,7 @@ async function startRouter(config, { expectReady = true, env = {} } = {}) {
   const file = path.join(TMP, `cfg-${port}.json`);
   fs.writeFileSync(file, JSON.stringify({ port, ...config }));
   fs.chmodSync(file, 0o600);
-  const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, HOME: TMP, ACCTMUX_CONFIG: file, ...env }, stdio: ["ignore", "ignore", "pipe"] });
+  const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, ACCTMUX_EXIT_WITH_PARENT: "1", HOME: TMP, ACCTMUX_CONFIG: file, ...env }, stdio: ["ignore", "ignore", "pipe"] });
   let log = "";
   proc.stderr.on("data", (d) => { log += d; });
   const exited = new Promise((r) => proc.on("exit", r));

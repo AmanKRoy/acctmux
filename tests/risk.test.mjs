@@ -23,7 +23,7 @@ async function start(upstream, { expectFail = false } = {}) {
   const port = await freePort();
   const file = path.join(TMP, `cfg-${port}.json`);
   fs.writeFileSync(file, JSON.stringify({ port, sdkRoot: SDK_ROOT, upstreams: [upstream] }), { mode: 0o600 });
-  const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, HOME: TMP, ACCTMUX_CONFIG: file }, stdio: ["ignore", "ignore", "pipe"] });
+  const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, ACCTMUX_EXIT_WITH_PARENT: "1", HOME: TMP, ACCTMUX_CONFIG: file }, stdio: ["ignore", "ignore", "pipe"] });
   let log = "";
   proc.stderr.on("data", (d) => { log += d; });
   running.push(proc);

@@ -151,7 +151,7 @@ async function startRouter(config, extra = {}, { link = false } = {}) {
   write(config);
   let conf = file;
   if (link) { const d = path.join(TMP, `link-${port}`); fs.mkdirSync(d); conf = path.join(d, "config.json"); fs.symlinkSync(file, conf); }
-  const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, HOME: TMP, ACCTMUX_CONFIG: conf, ...extra }, stdio: ["ignore", "ignore", "pipe"] });
+  const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, ACCTMUX_EXIT_WITH_PARENT: "1", HOME: TMP, ACCTMUX_CONFIG: conf, ...extra }, stdio: ["ignore", "ignore", "pipe"] });
   let log = "";
   proc.stderr.on("data", (d) => { log += d; });
   running.push(proc);

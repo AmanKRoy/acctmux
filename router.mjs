@@ -46,6 +46,11 @@ const shutdown = () => {
 };
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
+// TEST-ONLY: tests set ACCTMUX_EXIT_WITH_PARENT=1 so a router never outlives a dead test runner. Unset in production (systemd).
+if (process.env.ACCTMUX_EXIT_WITH_PARENT === "1") {
+  const parent = process.ppid;
+  setInterval(() => { if (process.ppid !== parent || process.ppid === 1) shutdown(); }, 1000).unref();
+}
 
 await serve(servers);
 installReload();
