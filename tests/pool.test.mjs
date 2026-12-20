@@ -1,6 +1,10 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { loadUsage, loadPools, memberState, pickMember, noMemberMessage, callPool, PROBE_GRACE_MS } from "../lib/pool.mjs";
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { loadUsage, loadPools, memberState, pickMember, noMemberMessage, callPool, fetchUsage, usageSig, PROBE_GRACE_MS } from "../lib/pool.mjs";
 
 const TTL = 1000;
 const upstream = (pools) => ({ name: "up", accounts: ["a", "b", "c"], defaultAccount: "a", policy: {}, pools });
@@ -9,6 +13,21 @@ const pool = (extra = {}) => loadPools(upstream({ p: { ...raw, ...extra } })).ge
 const st = () => ({ u: upstream({}), failures: new Map(), cool: new Map(), usage: new Map(), usageTry: new Map() });
 const ok = (text) => ({ content: [{ type: "text", text }] });
 const quota = { isError: true, content: [{ type: "text", text: "quota exceeded" }] };
+
+describe("pool probe tokens", () => {
+  test("probe tokens are counters: two probes started at the same clock reading do not share one", () => {
+    const s = st(), p = pool();
+    const realNow = Date.now, fixed = realNow();
+    Date.now = () => fixed; // a clock that stalled or stepped back onto the same reading
+    try {
+      s.cool.set("a", { until: fixed - 1, probing: false });
+      const first = pickMember(s, p, "search", ["a"], new Set(), TTL);
+      s.cool.get("a").probing = false; // the first probe was declared lost
+      const second = pickMember(s, p, "search", ["a"], new Set(), TTL);
+      assert.ok(first.probeId && second.probeId && first.probeId !== second.probeId);
+    } finally { Date.now = realNow; }
+  });
+});
 
 describe("pool selection", () => {
   test("memberState reports why a member cannot take a call", () => {
@@ -49,18 +68,35 @@ describe("pool selection", () => {
 
   test("a member at or above skipAbovePct of its quota is skipped", () => {
     const s = st(), p = pool({ usage: { url: "https://x.test/u", keyFile: "/k/{account}", used: "u", limit: "l", skipAbovePct: 90 } });
-    s.usage.set("a", { used: 91, limit: 100, at: 0 });
-    s.usage.set("b", { used: 89, limit: 100, at: 0 });
+    const sig = (m) => usageSig(p.usage, m), at = Date.now();
+    s.usage.set("a", { used: 91, limit: 100, at, sig: sig("a") });
+    s.usage.set("b", { used: 89, limit: 100, at, sig: sig("b") });
     assert.equal(memberState(s, "a", "search", Date.now(), p, TTL).why, "low");
     assert.equal(memberState(s, "b", "search", Date.now(), p, TTL), null);
   });
 
   test("a member with fewer credits left than minRemaining is skipped", () => {
     const s = st(), p = pool({ usage: { url: "https://x.test/u", keyFile: "/k/{account}", remaining: "r", limit: "l", minRemaining: 10, skipAbovePct: 100 } });
-    s.usage.set("a", { used: 995, limit: 1000, at: 0 });
-    s.usage.set("b", { used: 989, limit: 1000, at: 0 });
+    const sig = (m) => usageSig(p.usage, m), at = Date.now();
+    s.usage.set("a", { used: 995, limit: 1000, at, sig: sig("a") });
+    s.usage.set("b", { used: 989, limit: 1000, at, sig: sig("b") });
     assert.equal(memberState(s, "a", "search", Date.now(), p, TTL).why, "low");
     assert.equal(memberState(s, "b", "search", Date.now(), p, TTL), null);
+  });
+
+  test("usage data older than two ttls, or from another usage config, never blocks a member", () => {
+    const usage = { url: "https://x.test/u", keyFile: "/k/{account}", used: "u", limit: "l", skipAbovePct: 90, ttlMs: 1000 };
+    const s = st(), p = pool({ usage }), now = Date.now();
+    const snap = (at, sig = usageSig(p.usage, "a")) => ({ used: 99, limit: 100, at, sig });
+    s.usage.set("a", snap(now - 1500));
+    assert.equal(memberState(s, "a", "search", now, p, TTL).why, "low", "within two ttls the reading still counts");
+    s.usage.set("a", snap(now - 2500));
+    assert.equal(memberState(s, "a", "search", now, p, TTL), null, "a lookup outage must not block the member past two ttls");
+    s.usage.set("a", snap(now, "other config"));
+    assert.equal(memberState(s, "a", "search", now, p, TTL), null, "a snapshot from another lookup config is not this pool's");
+    const other = pool({ usage: { ...usage, url: "https://y.test/u" } });
+    s.usage.set("a", snap(now));
+    assert.equal(memberState(s, "a", "search", now, other, TTL), null, "two pools sharing a member do not read each other's numbers");
   });
 
   test("noMemberMessage names the earliest recovery when every member is cooling", () => {
@@ -199,5 +235,64 @@ describe("callPool", () => {
     const { out, calls } = await run(s, p, {});
     assert.deepEqual(calls, []);
     assert.match(out.content[0].text, /not permitted for pool "p"/);
+  });
+});
+
+describe("usage lookups go through the SSRF-guarded client", () => {
+  const listen = (handler) => new Promise((res) => { const s = http.createServer(handler).listen(0, "127.0.0.1", () => res({ s, port: s.address().port })); });
+  const closeAll = (...ss) => Promise.all(ss.map((x) => new Promise((r) => { x.closeAllConnections(); x.close(r); })));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acctmux-usage-"));
+  fs.writeFileSync(path.join(dir, "a.key"), "SECRETKEY\n", { mode: 0o600 });
+  const mkPool = (url, extra = {}) => pool({ usage: { url, keyFile: path.join(dir, "{account}.key"), used: "u", limit: "l", headers: { "X-Api-Key": "{key}" }, ...extra } });
+  test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  test("a configured loopback URL works; a cross-origin redirect does not carry the key header", async () => {
+    const seen = [];
+    const other = await listen((req, res) => { seen.push(req.headers["x-api-key"]); res.end(JSON.stringify({ u: 1, l: 2 })); });
+    const main = await listen((req, res) => {
+      if (req.url === "/redir") return res.writeHead(302, { Location: `http://127.0.0.1:${other.port}/` }).end();
+      seen.push(req.headers["x-api-key"]);
+      res.end(JSON.stringify({ u: 3, l: 10 }));
+    });
+    try {
+      const s = st(), direct = mkPool(`http://127.0.0.1:${main.port}/usage`);
+      s.pools = new Map([["p", direct]]);
+      await fetchUsage(s, direct, "a");
+      assert.deepEqual([s.usage.get("a")?.used, s.usage.get("a")?.limit], [3, 10], "the operator's own loopback URL is allowed");
+      assert.deepEqual(seen, ["SECRETKEY"]);
+      seen.length = 0;
+      const redir = mkPool(`http://127.0.0.1:${main.port}/redir`);
+      s.pools = new Map([["p", redir]]);
+      s.usage.clear();
+      await fetchUsage(s, redir, "a");
+      assert.deepEqual(seen, [undefined], "the key header is dropped on a redirect to another origin");
+    } finally { await closeAll(main.s, other.s); }
+  });
+
+  test("an oversized usage response is refused", async () => {
+    const big = await listen((req, res) => res.end("x".repeat(2 * 1024 * 1024)));
+    try {
+      const s = st(), p = mkPool(`http://127.0.0.1:${big.port}/`);
+      s.pools = new Map([["p", p]]);
+      await fetchUsage(s, p, "a");
+      assert.equal(s.usage.get("a"), undefined);
+      assert.ok(s.usageTry.get("a"));
+    } finally { await closeAll(big.s); }
+  });
+
+  test("a result that arrives after a reload retired its config is dropped", async () => {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const srv = await listen(async (req, res) => { await gate; res.end(JSON.stringify({ u: 99, l: 100 })); });
+    try {
+      const s = st(), p = mkPool(`http://127.0.0.1:${srv.port}/`);
+      s.pools = new Map([["p", p]]);
+      const run = fetchUsage(s, p, "a");
+      await new Promise((r) => setTimeout(r, 50));
+      s.pools = new Map([["p", mkPool("http://127.0.0.1:1/elsewhere")]]); // reload pointed the pool elsewhere
+      release();
+      await run;
+      assert.equal(s.usage.get("a"), undefined);
+    } finally { release(); await closeAll(srv.s); }
   });
 });

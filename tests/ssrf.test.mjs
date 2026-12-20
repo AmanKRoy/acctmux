@@ -195,3 +195,35 @@ test("safeFetch: 301/302 follow the fetch spec: POST becomes a body-less GET, ot
     assert.deepEqual(seen, [{ method: "GET", body: "" }]);
   } finally { await closeAll(a.s, b.s); }
 });
+
+test("classify: an embedded IPv4 never weakens an outer IPv6 prohibition", () => {
+  // Outer multicast, link-local and metadata ranges stay never-allowed whatever private IPv4 sits inside them.
+  for (const ip of ["ff02::5efe:10.0.0.1", "fe80::5efe:10.0.0.1", "fd00:ec2::5efe:10.0.0.1"]) {
+    assert.equal(classify(ip)?.never, true, `${ip} must stay blocked even with allowPrivate`);
+  }
+  // Embedded never-class still wins over a merely private outer class (Teredo sits in 2001::/23).
+  assert.equal(classify("2001:0:a9fe:a9fe::1")?.never, true);
+  // Private embedded in a public outer stays overridable.
+  assert.equal(classify("2002:0a00:0001::1")?.never, false);
+});
+
+test("checkUrl and safeFetch: allowPrivate and allowHosts do not unlock an embedded-prefix multicast address", async () => {
+  await rejects(checkUrl("http://[ff02::5efe:10.0.0.1]/", { allowPrivate: true, allowHosts: ["ff02::5efe:a00:1"] }), /never allowed/);
+});
+
+test("safeFetch: the deadline and an abort bound a resolver that never settles", async () => {
+  const never = () => new Promise(() => {});
+  const t0 = Date.now();
+  await assert.rejects(safeFetch("http://stalled.test/", {}, { resolve: never, deadlineMs: 100 }));
+  assert.ok(Date.now() - t0 < 2000, "settled by the deadline, not by the resolver");
+  const ac = new AbortController();
+  const p = safeFetch("http://stalled.test/", { signal: ac.signal }, { resolve: never });
+  setTimeout(() => ac.abort(), 30);
+  await assert.rejects(p);
+  // A resolver that answers after the deadline cannot revive the call.
+  let late;
+  const slow = () => new Promise((r) => { late = () => r([{ address: "93.184.216.34", family: 4 }]); });
+  const q = safeFetch("http://slow.test/", {}, { resolve: slow, deadlineMs: 50 });
+  await assert.rejects(q);
+  late();
+});
