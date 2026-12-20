@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { diff, childKey, spawnSpec } from "../lib/reload.mjs";
 import { loadConfig, ConfigInvalid } from "../lib/config.mjs";
+import { mergePools } from "../lib/reloader.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROUTER = path.join(HERE, "..", "router.mjs");
@@ -100,6 +101,26 @@ describe("reload plan (pure)", () => {
     assert.deepEqual(names(p.accounts.start), ["three/a", "three/b"]);
   });
 
+  test("a live child is judged by the key it was spawned with, not the old config", () => {
+    const n = base();
+    const live = { one: { a: "spawned-with-something-else", b: childKey(base().upstreams[0], "b", undefined, env) } };
+    const p = diff(base(), n, { ...opts, liveKey: (up, account) => live[up]?.[account] });
+    assert.deepEqual(names(p.accounts.changed), ["one/a"]);
+    assert.ok(names(p.accounts.keep).includes("one/b"));
+  });
+
+  test("pools with unchanged settings keep their live object, others are replaced", () => {
+    const poolRaw = { members: ["a", "b"], strategy: "round-robin" };
+    const oldPool = { name: "p", members: ["a", "b"], cursor: 1 }, otherOld = { name: "q", members: ["a"], cursor: 3 };
+    const s = { u: { pools: { p: poolRaw, q: { members: ["a"] } } }, pools: new Map([["p", oldPool], ["q", otherOld]]) };
+    const u = { pools: { p: { ...poolRaw }, q: { members: ["b"] }, r: { members: ["a"] } } };
+    const fresh = new Map([["p", { name: "p", cursor: 0 }], ["q", { name: "q", cursor: 0 }], ["r", { name: "r", cursor: 0 }]]);
+    const out = mergePools(s, u, fresh);
+    assert.equal(out.get("p"), oldPool);
+    assert.equal(out.get("q"), fresh.get("q"));
+    assert.equal(out.get("r"), fresh.get("r"));
+  });
+
   test("spawnSpec resolves {account}, profileEnv and per-account env like the real spawn", () => {
     const u = fake("one", { args: ["--p", "{account}"], env: { X: "{account}-x" }, accounts: { a: { env: { Y: "ya" } }, b: { env: { Y: "yb" } } } });
     const s = spawnSpec(u, "b", undefined, env);
@@ -123,12 +144,14 @@ describe("reload config key", () => {
   });
 });
 
-async function startRouter(config, extra = {}) {
+async function startRouter(config, extra = {}, { link = false } = {}) {
   const port = await freePort();
   const file = path.join(TMP, `cfg-${port}.json`);
   const write = (c) => { fs.writeFileSync(file, typeof c === "string" ? c : JSON.stringify({ port, sdkRoot: SDK_ROOT, ...c })); fs.chmodSync(file, 0o600); };
   write(config);
-  const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, HOME: TMP, ACCTMUX_CONFIG: file, ...extra }, stdio: ["ignore", "ignore", "pipe"] });
+  let conf = file;
+  if (link) { const d = path.join(TMP, `link-${port}`); fs.mkdirSync(d); conf = path.join(d, "config.json"); fs.symlinkSync(file, conf); }
+  const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, HOME: TMP, ACCTMUX_CONFIG: conf, ...extra }, stdio: ["ignore", "ignore", "pipe"] });
   let log = "";
   proc.stderr.on("data", (d) => { log += d; });
   running.push(proc);
@@ -240,4 +263,52 @@ test("reload.watch applies a file change after a debounce, ignoring unchanged wr
   r.write(cfgOf([mk("w2")], { reload: { watch: true, debounceMs: 50 } }));
   await sleep(400);
   assert.equal(r.count(/reload \(file change\)/g), 1, "identical rewrite is ignored");
+});
+
+test("a rejected reload does not block the next one", async () => {
+  const mk = (u) => fake("one", { env: { FAKE_USER: u }, accounts: ["a"] });
+  const r = await startRouter(cfgOf([mk("g1")]));
+  await r.who("one__whoami", { account: "a" });
+  r.write("{ nope");
+  await r.reload();
+  r.write(cfgOf([mk("g2")]));
+  await r.reload();
+  assert.equal((await r.who("one__whoami", { account: "a" })).user, "g2");
+});
+
+test("a selector that clashes with a cached tool argument rejects the whole reload", async () => {
+  const mk = (extra) => fake("one", { accounts: ["a"], env: { FAKE_ACCT_TOOL: "1" }, selector: "sel", ...extra });
+  const r = await startRouter(cfgOf([mk({})]));
+  await r.who("one__whoami", { account: "a", sel: "a" }).catch(() => {});
+  r.write(cfgOf([mk({ selector: "account", callTimeoutMs: 99 })]));
+  await r.reload();
+  assert.match(r.log(), /reload \(SIGHUP\) rejected/);
+  assert.match(r.log(), /already has an argument named "account"/);
+  const t = (await r.rpc("tools/list")).result.tools.find((x) => x.name === "one__whoami");
+  assert.ok(t.inputSchema.properties.sel, "old selector still in effect");
+});
+
+test("a child replaced while it starts finishes the waiting call and leaves no failure behind", async () => {
+  const mk = (u) => fake("one", { env: { FAKE_USER: u, FAKE_START_DELAY: "800" } });
+  const r = await startRouter(cfgOf([mk("s1")]));
+  await r.who("one__whoami", { account: "a" });
+  const slow = r.who("one__whoami", { account: "b" });
+  await sleep(250);
+  r.write(cfgOf([mk("s2")]));
+  await r.reload();
+  assert.equal((await slow).user, "s1", "waiting call was served, not failed");
+  assert.equal((await r.who("one__whoami", { account: "b" })).user, "s2");
+  assert.doesNotMatch(r.log(), /Failed to start/);
+});
+
+test("a symlinked config is watched, including editor-style replacement of the target", async () => {
+  const mk = (u) => fake("one", { env: { FAKE_USER: u }, accounts: ["a"] });
+  const conf = (u) => cfgOf([mk(u)], { reload: { watch: true, debounceMs: 50 } });
+  const r = await startRouter(conf("l1"), {}, { link: true });
+  assert.equal((await r.who("one__whoami", { account: "a" })).user, "l1");
+  const tmp = `${r.file}.swp`;
+  fs.writeFileSync(tmp, JSON.stringify({ port: r.port, sdkRoot: SDK_ROOT, ...conf("l2") }), { mode: 0o600 });
+  fs.renameSync(tmp, r.file);
+  await until(() => r.count(/reload \(file change\) applied/g) >= 1, "watch reload through symlink");
+  assert.equal((await r.who("one__whoami", { account: "a" })).user, "l2");
 });

@@ -21,10 +21,11 @@ Env: ACCTMUX_{CONFIG,PORT,IDLE_MS,MAX_BODY,SOCKET,TOKEN}`);
 const { state } = await import("./lib/runtime.mjs");
 const { loadAttempt, anyLoaded, closeEntry, signalGroup } = await import("./lib/workers.mjs");
 const { serve } = await import("./lib/http.mjs");
-const { installReload, retiring } = await import("./lib/reloader.mjs");
+const { installReload, retiring, stopReloading } = await import("./lib/reloader.mjs");
 
 const servers = [];
 const shutdown = () => {
+  stopReloading();
   const kids = [...state.values()].flatMap((s) => [...s.children.values()]).concat([...retiring]);
   const groups = kids.map((e) => e.pid).filter(Boolean);
   // Exit once children and listeners are closed and no child process group is left; otherwise SIGKILL the groups at 3 s.
