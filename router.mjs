@@ -5,6 +5,10 @@ if (process.argv[2] === "init") {
   const { init } = await import("./lib/init.mjs");
   process.exit(init(process.argv.slice(3)));
 }
+if (process.argv[2] === "connect") {
+  const { connect } = await import("./lib/connect.mjs");
+  process.exit(connect(process.argv.slice(3)));
+}
 if (process.argv.includes("--version") || process.argv.includes("-v")) {
   console.log(PKG.version);
   process.exit(0);
@@ -13,6 +17,7 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(`${PKG.name} ${PKG.version}
 Usage: ${PKG.name} [--help] [--version]
        ${PKG.name} init [--preset NAME] [--accounts a,b] [--no-auth]   (write a starter config and token; see docs/SETUP-FOR-AGENTS.md)
+       ${PKG.name} connect <client> [--uninstall] [--dry-run]   (add or remove acctmux in a client's MCP config)
 Config: $ACCTMUX_CONFIG or ~/.config/acctmux/config.json (see config.example.json)
 Env: ACCTMUX_{CONFIG,PORT,IDLE_MS,MAX_BODY,SOCKET,TOKEN}`);
   process.exit(0);

@@ -138,6 +138,22 @@ Clashes are counted among the upstreams that have loaded, because tool lists are
 If an upstream fails to start, the others keep working and the router retries it on a later request.
 `config.multi.example.json` shows google-workspace-mcp plus taylorwilsdon's `workspace-mcp` side by side.
 
+## Connecting clients
+`acctmux connect <client> [--uninstall] [--dry-run] [--config FILE]` adds an `acctmux` entry (endpoint URL plus `Authorization: Bearer` header) to a client's MCP config. The port and token come from your acctmux config (`ACCTMUX_TOKEN`, `auth.token` or `auth.tokenFile`); the token is written into the client file but never printed (output shows `***`).
+
+| Client | File (Linux; macOS and Windows use the usual app-data folders) | Key |
+|---|---|---|
+| `claude-code` | not edited: prints `claude mcp add ...` / `claude mcp remove acctmux` | |
+| `claude-desktop` | `~/.config/Claude/claude_desktop_config.json` (stdio via the `mcp-remote` bridge, needs `npx`) | `mcpServers` |
+| `cursor` | `~/.cursor/mcp.json` | `mcpServers` |
+| `vscode` | `~/.config/Code/User/mcp.json` | `servers` |
+| `windsurf` | `~/.codeium/windsurf/mcp_config.json` | `mcpServers` |
+
+It reads the file first and refuses (no write) if it is not a JSON object, so a file with comments is left alone. Only the `acctmux` entry is added, replaced or (`--uninstall`) removed. The first change makes one copy, `<file>.acctmux.bak`, and never overwrites it. Writes go to a temp file in the same directory and are renamed into place with the original mode (new files are mode 600); a symlinked config is edited through the link. Running it twice reports "already up to date". `--dry-run` shows the result without writing. To support another client, add a row to `CLIENTS` in `lib/connect.mjs`.
+
+## SSRF guard
+`lib/ssrf.mjs` is a standalone guard for outbound http(s) requests to user-supplied URLs; nothing in the router calls it yet (acctmux has no remote upstreams). `checkUrl(url, { allowPrivate, allowHosts, resolve })` allows only `http:`/`https:` without credentials in the URL, resolves the host and rejects it if ANY address is loopback, private, CGNAT, link-local, multicast, unspecified, reserved, IPv4-mapped or NAT64 forms of those, IPv6 unique-local or site-local. Cloud metadata (`169.254.169.254`, `fd00:ec2::/32`), link-local, multicast and unspecified addresses are refused even with `allowPrivate`. `allowHosts` names hosts or IPs whose private addresses are accepted (the name is still resolved). `guardedLookup(opts)` is a `lookup` function for `http.request` that validates at connect time, so a DNS answer that changes after the check (rebinding) is refused. `safeFetch(url, init, opts)` combines both, follows redirects by hand (default 5), re-validates every hop and drops `Authorization`, `Cookie` and `Proxy-Authorization` when a redirect leaves the origin.
+
 ## Tests
 `npm install && npm test` runs `node --test tests/` against a fake stdio upstream; no Google account is needed.
 Set `TEST_SDK_ROOT` to a directory holding `node_modules/@modelcontextprotocol/server` (plus `client` and `node`; defaults to the repo itself). Tests run with a throwaway `HOME`.
