@@ -100,7 +100,7 @@ test("doctor fails an upstream whose tools/list never ends instead of reporting 
   assert.match(r.out, /FAIL fk\/a: .*more than 100 pages/);
 });
 
-test("doctor still SIGKILLs the process group when the child died before the check ended", () => {
+test("doctor still SIGKILLs the process group when the child died before the check ended", { skip: process.platform !== "linux" && "process groups are only used on Linux" }, () => {
   const dir = fs.mkdtempSync(path.join(TMP, "grp-"));
   const gpid = path.join(dir, "grandchild.pid");
   // Answers initialize, leaves a SIGTERM-proof grandchild in its group, then dies on the first tools/list.

@@ -271,9 +271,33 @@ describe("router integration", () => {
     assert.ok(!r.log().includes("nosuch"));
   });
 
-  test("scoped clients get no prompts/resources", async () => {
-    const resp = await r.post("/mcp/ro", TOK.ro, "resources/list");
-    assert.ok(resp.body.error);
+});
+
+describe("scoped clients get no prompts/resources", () => {
+  test("the main endpoint serves them, a scoped endpoint advertises and serves nothing", async () => {
+    const f = path.join(TMP, "main-token-res");
+    fs.writeFileSync(f, TOK.root, { mode: 0o600 });
+    const r = await startRouter({
+      auth: { tokenFile: f },
+      upstreams: [fake("fk", { accounts: ["a"], env: { FAKE_RESOURCES: "1" } })],
+      clients: { ro: { tokenSha256: sha(TOK.ro), upstreams: ["fk"] } },
+    });
+    const init = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } };
+    const uri = `acctmux://fk/a/${encodeURIComponent("fake:///a/doc1")}`;
+    // Proof the capabilities are really on: the main token lists and reads them.
+    const caps = (await r.post("/mcp", TOK.root, "initialize", init)).body.result.capabilities;
+    assert.ok(caps.resources && caps.prompts, JSON.stringify(caps));
+    assert.ok((await r.post("/mcp", TOK.root, "resources/list")).body.result.resources.length > 0);
+    assert.ok((await r.post("/mcp", TOK.root, "prompts/list")).body.result.prompts.some((x) => x.name.endsWith("greet")));
+    assert.match(JSON.stringify((await r.post("/mcp", TOK.root, "resources/read", { uri })).body.result), /body of/);
+    // The scoped client sees none of it.
+    const scaps = (await r.post("/mcp/ro", TOK.ro, "initialize", init)).body.result.capabilities;
+    assert.ok(!scaps.resources && !scaps.prompts, JSON.stringify(scaps));
+    for (const [m, params] of [["resources/list", {}], ["resources/templates/list", {}], ["resources/read", { uri }], ["prompts/list", {}], ["prompts/get", { name: "greet" }]]) {
+      const resp = await r.post("/mcp/ro", TOK.ro, m, params);
+      assert.ok(resp.body.error, `${m}: ${resp.text}`);
+      assert.ok(!resp.text.includes("body of") && !resp.text.includes("say hi"), `${m} leaked: ${resp.text}`);
+    }
   });
 });
 

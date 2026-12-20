@@ -11,7 +11,12 @@ const FAKE = path.join(import.meta.dirname, "fake-upstream.mjs");
 const ROUTER = path.join(import.meta.dirname, "..", "router.mjs");
 const SDK_ROOT = process.env.TEST_SDK_ROOT || path.join(import.meta.dirname, "..");
 const freePort = () => new Promise((res) => { const s = net.createServer().listen(0, "::1", () => { const p = s.address().port; s.close(() => res(p)); }); });
-const alive = (pid) => { try { process.kill(pid, 0); } catch { return false; } try { return !/^\d+ \(.*\) Z/.test(fs.readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; } };
+// kill(pid, 0) works everywhere; on Linux also treat a zombie (/proc state Z) as gone. Elsewhere init reaps the orphan, so kill(0) is enough.
+const alive = (pid) => {
+  try { process.kill(pid, 0); } catch { return false; }
+  if (process.platform !== "linux") return true;
+  try { return !/^\d+ \(.*\) Z/.test(fs.readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; }
+};
 const until = async (fn, ms) => { for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 100))) if (fn()) return true; return fn(); };
 
 // Spawns `grandchild` through an intermediate node process, prints its pid, then SIGKILLs the intermediate.

@@ -316,9 +316,15 @@ test("dangling symlink, directory and oversized file are refused", () => {
 test("bad port is refused, relative XDG_CONFIG_HOME is ignored, claude-code paths are single-quoted, mcp-remote is pinned", () => {
   const s = sandbox();
   try {
+    const cfgFile = path.join(s.home, ".config", "acctmux", "config.json");
+    const good = fs.readFileSync(cfgFile, "utf8");
+    fs.writeFileSync(cfgFile, JSON.stringify({ port: 70000 }));
+    assert.match(s.run("cursor").err, /port/);
+    fs.writeFileSync(cfgFile, "{}");
     s.ctx.env.ACCTMUX_PORT = "70000";
     assert.match(s.run("cursor").err, /port/);
     delete s.ctx.env.ACCTMUX_PORT;
+    fs.writeFileSync(cfgFile, good);
     s.ctx.env.XDG_CONFIG_HOME = "relative/dir";
     assert.equal(s.run("vscode").code, 0);
     assert.ok(fs.existsSync(path.join(s.home, ".config", "Code", "User", "mcp.json")));
@@ -371,5 +377,70 @@ test("turning auth off removes the stale Authorization header and ACCTMUX_AUTH o
     fs.writeFileSync(cfgFile, JSON.stringify({ port: 19000 }));
     assert.equal(s.run("cursor").code, 0);
     assert.deepEqual(JSON.parse(fs.readFileSync(cf, "utf8")).mcpServers.acctmux, { url: "http://[::1]:19000/mcp" });
+  } finally { s.clean(); }
+});
+
+test("an already-current entry in a loose file is tightened to 600 (dry run only reports it)", () => {
+  const s = sandbox();
+  try {
+    const f = cursorFile(s.home);
+    assert.equal(s.run("cursor").code, 0);
+    fs.chmodSync(f, 0o644); // a client rewrote the file with loose permissions, entry unchanged
+    const dry = s.run("cursor", "--dry-run");
+    assert.match(dry.out, /644 -> 600/);
+    assert.equal(fs.statSync(f).mode & 0o777, 0o644);
+    const r = s.run("cursor");
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /644 -> 600/);
+    assert.equal(fs.statSync(f).mode & 0o777, 0o600);
+    assert.match(s.run("cursor").out, /already up to date/);
+  } finally { s.clean(); }
+});
+
+test("backups of a loose file are private, and cleanup only removes generated timestamp names", async () => {
+  const s = sandbox();
+  try {
+    const f = cursorFile(s.home);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, JSON.stringify({ mcpServers: { acctmux: { url: "http://[::1]:19000/mcp", headers: { Authorization: "Bearer old-token-0123456789" } } } }));
+    fs.chmodSync(f, 0o644);
+    const mine = ["mcp.json.acctmux.notes.bak", "mcp.json.acctmux.2020.bak"].map((n) => path.join(path.dirname(f), n));
+    for (const m of mine) fs.writeFileSync(m, "keep me");
+    assert.equal(s.run("cursor").code, 0);
+    assert.equal(fs.statSync(f + ".acctmux.bak").mode & 0o777, 0o600);
+    for (let i = 0; i < 5; i++) { // force several timestamped backups
+      await new Promise((r) => setTimeout(r, 5));
+      fs.writeFileSync(f, JSON.stringify({ n: i, mcpServers: {} }));
+      assert.equal(s.run("cursor").code, 0);
+    }
+    for (const n of fs.readdirSync(path.dirname(f)).filter((x) => x.endsWith(".bak") && !mine.some((m) => m.endsWith(x)))) assert.equal(fs.statSync(path.join(path.dirname(f), n)).mode & 0o777, 0o600, n);
+    for (const m of mine) assert.equal(fs.readFileSync(m, "utf8"), "keep me");
+  } finally { s.clean(); }
+});
+
+test("a file created by someone else while connect works is not overwritten", () => {
+  const s = sandbox();
+  try {
+    const f = cursorFile(s.home);
+    // The file appears after connect saw it absent (hooked at mkdirSync, which runs right before publishing).
+    const realMkdir = fs.mkdirSync;
+    fs.mkdirSync = (...a) => { const r = realMkdir(...a); if (!fs.existsSync(f)) fs.writeFileSync(f, '{"theirs":true}'); return r; };
+    let r;
+    try { r = s.run("cursor"); } finally { fs.mkdirSync = realMkdir; }
+    assert.equal(r.code, 1);
+    assert.match(r.err, /changed while acctmux was working/);
+    assert.equal(fs.readFileSync(f, "utf8"), '{"theirs":true}');
+  } finally { s.clean(); }
+});
+
+test("ACCTMUX_PORT does not override an explicit config port (router precedence)", () => {
+  const s = sandbox();
+  try {
+    s.ctx.env.ACCTMUX_PORT = "19999";
+    assert.equal(s.run("cursor").code, 0);
+    assert.equal(JSON.parse(fs.readFileSync(cursorFile(s.home), "utf8")).mcpServers.acctmux.url, "http://[::1]:19000/mcp");
+    fs.writeFileSync(path.join(s.home, ".config", "acctmux", "config.json"), "{}");
+    assert.equal(s.run("windsurf").code, 0);
+    assert.match(fs.readFileSync(path.join(s.home, ".codeium", "windsurf", "mcp_config.json"), "utf8"), /:19999\/mcp/);
   } finally { s.clean(); }
 });
