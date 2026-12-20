@@ -13,7 +13,7 @@ The config is checked strictly at startup. Every problem is listed at once, then
 | `port`, `idleMs`, `maxBody` | Listener port, idle-kill timeout, request body cap. Env vars `ACCTMUX_PORT`, `ACCTMUX_IDLE_MS`, `ACCTMUX_MAX_BODY` set the defaults. |
 | `accountPollMs` | The router checks the account lists every `accountPollMs` (default 5000) and publishes `tools/list_changed` to clients that opened a `subscriptions/listen` stream (protocol revision 2026-07-28) when an account appears or disappears, and when a late upstream finishes loading. 2025-era clients are served per request and see the change on their next `tools/list`. The former `stateful`, `sessionTtlMs` and `maxSessions` options are gone (the SDK v2 front end has no protocol sessions); setting them logs a warning and is otherwise ignored. |
 | `socket`, `tcp` | `socket` (or env `ACCTMUX_SOCKET`) adds a Unix-socket listener created with mode 600; `tcp: false` turns the loopback TCP listener off. A stale socket file is replaced, a socket held by a live process or a regular file at that path is refused. The `Host` check is skipped on the socket (no DNS rebinding over a filesystem socket); `Origin`, content type, size cap and bearer auth still apply. Try it: `curl --unix-socket PATH -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{...}' http://localhost/mcp`. Many MCP clients cannot speak HTTP over a Unix socket yet, so check yours before switching TCP off. |
-| `auth` | `{tokenFile}` or `{token}`: require `Authorization: Bearer <token>` on every request. Env `ACCTMUX_TOKEN` overrides. Token files must be mode 600; tokens need 16+ characters. Default: no auth. |
+| `auth` | `{tokenFile}` or `{token}`: require `Authorization: Bearer <token>` on every request. Env `ACCTMUX_TOKEN` overrides. Token files must be mode 600; tokens need 16+ characters. Default: no auth. See Scoped clients for per-client tokens. |
 | `selector` | Name of the added tool argument (default `account`); must be an identifier (letters, digits, `_`, not starting with a digit). Also settable per upstream; an upstream whose tools already have an argument with that name is refused at load, with a message telling you to rename the selector. |
 | `sdkRoot` | Directory whose `node_modules` provides `@modelcontextprotocol/server`, `/client` and `/node` (SDK v2). Default: acctmux's own dependency. Needed only for a copy of `router.mjs` and `lib/` that has no `node_modules` next to it; the router refuses to start if it finds no SDK. |
 | `upstreams` | List of upstream MCP servers. Each is an object and needs a unique `name` matching `[A-Za-z0-9_-]+` without `__` and without a leading or trailing `_` (clashing tools are exposed as `<upstream>__<tool>`), a `command` and `accounts`, or `"preset": "google-workspace"` to start from the Google values (any key you set replaces the preset's; `env` is replaced as a whole, not merged, so keep `BROWSER` and `XDG_CURRENT_DESKTOP` if you override it). |
@@ -248,6 +248,30 @@ Keys are the tool's ORIGINAL names; every field is optional. Rules:
 - `describe_tool` `{name}`: the tool's full description and input schema, including the account selector.
 - `call_tool` `{name, arguments?}`: runs the tool through the same code path as a normal call, so policy, account selection, `requireAccount`, pools and overrides all apply.
 Names are the ones a normal client would see (overrides and clash prefixes applied). A tool that policy denies for every account, a disabled tool, and a renamed tool's original name behave exactly like an unknown name in all three meta tools. In search mode the inner tools cannot be called directly; only the meta tools are listed. The index follows tool list refreshes and name changes. The query is cut to 256 characters and 16 distinct words. Prompts and resources are not affected by search mode: `prompts/*` and `resources/*` work as usual.
+
+## Scoped clients (`clients`)
+`auth` gives one token and full access. `clients` adds one token per agent, each with its own endpoint `/mcp/<slug>` and a slice of the router. `/mcp` and the `auth` token work unchanged and stay full-access.
+```json
+"clients": {
+  "reader": {
+    "tokenSha256": "<hex sha-256 of the token>",
+    "upstreams": ["notion"],
+    "accounts": { "notion": ["personal"] },
+    "allow": ["search", "fetch"],
+    "deny": ["delete_page"]
+  },
+  "ci": { "tokenFile": "~/.config/acctmux/ci.token" }
+}
+```
+- **Token**: exactly one of `tokenSha256` (64 hex characters; make a token with `openssl rand -hex 32` and hash it with `printf %s "$TOKEN" | sha256sum`) or `tokenFile` (a regular file owned by you, mode 600, 16+ characters, opened once and checked on the same descriptor; the router warns under 32 characters, so prefer `openssl rand -hex 32`). Plaintext tokens are not accepted in the config, and two clients cannot share a token. A client token equal to the main `auth` token is refused at startup. Slugs are `[a-z0-9][a-z0-9_-]{0,31}`.
+- **Scope** (all optional; omitted means no extra limit): `upstreams` limits which upstreams are visible; `accounts` maps an upstream to the accounts the client may use (an upstream not listed keeps all its accounts); when `upstreams` is omitted, it defaults to the keys of `accounts`, so `accounts` alone also limits which upstreams the client sees; `allow` and `deny` are tool names, matched against the upstream's own name or `<upstream>__<tool>`; `deny` wins. A bare name matches that tool in every upstream in scope, and the router warns at load when a client with several upstreams uses one; prefer `<upstream>__<tool>`. A scope only narrows `policy`, it never widens it: a tool the upstream policy denies stays denied even if the client allows it.
+- **Enforcement**: `tools/list` shows only allowed tools and the account `enum` shows only allowed accounts, and `tools/call` re-checks the scope on the server, so a hidden tool, a disallowed account or another upstream's tool is refused even if the client guesses it. A pool is usable only if every member account is allowed for the client.
+- **Name leaks**: a scoped client's tool names, prefixes and selector descriptions are computed over its own upstreams and pools only.
+- **Revocation**: clients are read at startup. To revoke or rotate a token, edit the config and restart the router (hot reload may come later).
+- **Prompts and resources** are not offered to scoped clients (their capabilities are left out); the instructions text only includes upstreams the client may use.
+- **Authentication**: a token works only on its own slug. A token for one client on another slug, on `/mcp`, or the main token on a client slug, gets 401. An unknown slug, a known slug with a wrong token and a missing token return the identical 401 (same status, headers, empty body; hashes are compared in constant time). Failures are logged per endpoint, throttled, without the token, and only existing slugs are named, so slugs cannot be enumerated. The `Host`, `Origin` and content-type checks apply to every endpoint.
+- **Sessions**: the router keeps no protocol sessions, every request is authenticated and served by the handler of the identity that presented the token, so a session id never carries access from one client to another.
+- With `clients` set but no `auth`, `/mcp` is closed (401) instead of open; use a client endpoint, or add `auth`.
 
 ## Tests
 `npm install && npm test` runs `node --test tests/` against a fake stdio upstream; no Google account is needed.
