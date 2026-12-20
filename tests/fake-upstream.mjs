@@ -68,9 +68,12 @@ async function handle(m) {
   if (m.method === "tools/list" && process.env.FAKE_LIST_FAIL_FILE && fs.existsSync(process.env.FAKE_LIST_FAIL_FILE)) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "list unavailable" } });
   if (m.method === "tools/list") return send({ jsonrpc: "2.0", id: m.id, result: { tools: listed() } });
   const prof = process.env.FAKE_PROFILE ?? "default";
+  // FAKE_RPC_ERROR: prompts/get and resources/read fail with a JSON-RPC error that echoes the request params.
+  if (process.env.FAKE_RPC_ERROR && (m.method === "prompts/get" || m.method === "resources/read"))
+    return send({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "upstream refused " + JSON.stringify(m.params) } });
   if (m.method === "resources/list" && process.env.FAKE_RESOURCES) {
     const page2 = m.params?.cursor === "p2";
-    const r = page2 ? [{ uri: `fake:///${prof}/doc2`, name: "doc2" }] : [{ uri: `fake:///${prof}/doc1`, name: "doc1" }];
+    const r = page2 ? [{ uri: `fake:///${prof}/doc2`, name: "doc2" }] : [{ uri: `fake:///${prof}/doc1${process.env.FAKE_RES_SUFFIX ?? ""}`, name: "doc1" }];
     return send({ jsonrpc: "2.0", id: m.id, result: { resources: r, ...(page2 ? {} : { nextCursor: "p2" }) } });
   }
   if (m.method === "resources/read" && process.env.FAKE_RESOURCES)
