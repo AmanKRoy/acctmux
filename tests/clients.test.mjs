@@ -84,6 +84,24 @@ describe("loadClients (unit)", () => {
     assert.deepEqual(errors, []);
     assert.equal(m.get("x").hash.toString("hex"), sha(TOK.files));
   });
+  test("accounts without upstreams limits the client to the upstreams named in accounts", () => {
+    const { m, errors } = run({ x: { tokenSha256: sha(TOK.ro), accounts: { fk: ["a"] } } }, ["fk", "zz"]);
+    assert.deepEqual(errors, []);
+    assert.deepEqual([...m.get("x").upstreams], ["fk"]);
+  });
+  test("warns on a token under 32 chars and on a bare allow name across several upstreams", () => {
+    const f = path.join(TMP, "short-tok");
+    fs.writeFileSync(f, TOK.files, { mode: 0o600 });
+    const warns = [];
+    loadClients({ x: { tokenFile: f, allow: ["echo", "fk__echo"] } }, ["fk", "zz"], () => {}, (w) => warns.push(w));
+    assert.equal(warns.length, 2);
+    assert.match(warns[0], /openssl rand -hex 32/);
+    assert.match(warns[1], /"echo".*every upstream/);
+    assert.ok(!warns.join().includes(TOK.files));
+  });
+  test("tokenFile must be a regular file", () => {
+    assert.match(run({ x: { tokenFile: TMP } }).errors.join(), /not a regular file|EISDIR/);
+  });
   test("errors never contain the token", () => {
     assert.ok(!run({ x: { tokenSha256: "q", token: TOK.ro } }).errors.join().includes(TOK.ro));
   });
@@ -227,6 +245,23 @@ describe("router integration", () => {
     assert.deepEqual(names(viaRo), ["echo"]);
   });
 
+  test("selector description shows only pools the client may use", async () => {
+    const ro = await r.post("/mcp/ro", TOK.ro);
+    assert.ok(!JSON.stringify(ro.body).includes("both"));
+    const root = await r.post("/mcp", TOK.root);
+    assert.ok(JSON.stringify(root.body).includes("both"));
+  });
+
+  test("auth failures are logged per endpoint without the token", async () => {
+    await r.post("/mcp/ro", TOK.other);
+    await new Promise((res) => setTimeout(res, 100));
+    assert.match(r.log(), /rejected request to \/mcp\/ro without a valid bearer token/);
+    assert.ok(!r.log().includes(TOK.other));
+    await r.post("/mcp/nosuch", TOK.other);
+    await new Promise((res) => setTimeout(res, 100));
+    assert.ok(!r.log().includes("nosuch"));
+  });
+
   test("scoped clients get no prompts/resources", async () => {
     const resp = await r.post("/mcp/ro", TOK.ro, "resources/list");
     assert.ok(resp.body.error);
@@ -241,5 +276,33 @@ describe("clients without a main token", () => {
     assert.equal((await r.post("/mcp/ro", TOK.ro)).status, 200);
     const bad = await startRouter({ upstreams: [fake("fk")], clients: { ro: { tokenSha256: "nope" } } }).catch((e) => e);
     assert.match(String(bad.message), /64 hex/);
+  });
+});
+
+describe("scoped views and startup checks", () => {
+  test("name prefixes in a scoped view ignore out-of-scope upstreams", async () => {
+    const r = await startRouter({ upstreams: [fake("fk"), fake("yy")], auth: { tokenFile: (() => { const f = path.join(TMP, "t2"); fs.writeFileSync(f, TOK.root, { mode: 0o600 }); return f; })() }, clients: { solo: { tokenSha256: sha(TOK.ro), upstreams: ["fk"] } } });
+    const root = (await r.post("/mcp", TOK.root)).body.result.tools.map((t) => t.name);
+    assert.ok(root.includes("fk__echo") && root.includes("yy__echo"));
+    const solo = (await r.post("/mcp/solo", TOK.ro)).body.result.tools.map((t) => t.name);
+    assert.ok(solo.includes("echo"));
+    assert.ok(!solo.some((n) => n.includes("__")));
+    const call = await r.post("/mcp/solo", TOK.ro, "tools/call", { name: "echo", arguments: { text: "z" } });
+    assert.equal(call.body.result.content[0].text, "z");
+    const prefixed = await r.post("/mcp/solo", TOK.ro, "tools/call", { name: "fk__echo", arguments: { text: "z" } });
+    assert.equal(prefixed.body.result.isError, true);
+  });
+
+  test("a client token equal to the main token is refused at startup, without printing it", async () => {
+    const f = path.join(TMP, "t3"); fs.writeFileSync(f, TOK.root, { mode: 0o600 });
+    const e = await startRouter({ upstreams: [fake("fk")], auth: { tokenFile: f }, clients: { dup: { tokenSha256: sha(TOK.root) } } }).catch((x) => x);
+    assert.match(e.message, /clients\.dup: its token is the same as the main auth token/);
+    assert.ok(!e.message.includes(TOK.root));
+  });
+
+  test("startup log says the root endpoint is closed when clients are set without auth", async () => {
+    const r = await startRouter({ upstreams: [fake("fk")], clients: { ro: { tokenSha256: sha(TOK.ro) } } });
+    assert.match(r.log(), /root endpoint \/mcp closed: clients set, no auth/);
+    assert.ok(!/warning: auth is off/.test(r.log()));
   });
 });
