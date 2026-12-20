@@ -127,6 +127,41 @@ describe("rate limit unit", () => {
     assert.ok(l.size() <= 10, String(l.size()));
   });
 
+  test("an account named like an Object.prototype key gets the upstream default", () => {
+    const { l } = lim({ perMinute: 60, burst: 1 });
+    for (const a of ["constructor", "__proto__", "toString"]) { assert.equal(l.take("up", a, "t").ok, true); assert.equal(l.take("up", a, "t").ok, false); }
+    const { l: l2 } = lim({ accounts: { b: { perMinute: 60, burst: 1 } } });
+    assert.equal(l2.take("up", "constructor", "t").ok, true, "no upstream-wide limit, so unlimited");
+  });
+
+  test("eviction is least-recently-used", () => {
+    const c = clock();
+    const { l } = lim({ perMinute: 0.001, burst: 1 }, c, { maxBuckets: 3 });
+    for (const a of ["a", "b", "c"]) l.take("up", a, "t");
+    assert.equal(l.take("up", "a", "t").ok, false); // touches a: b is now the oldest
+    l.take("up", "d", "t"); // evicts b
+    assert.equal(l.take("up", "b", "t").ok, true, "b was evicted, so it starts full");
+    assert.equal(l.take("up", "a", "t").ok, false, "a survived");
+  });
+
+  test("the default clock is monotonic (performance.now)", () => {
+    const l = createRateLimiter([{ name: "up", rateLimit: { perMinute: 60, burst: 1 } }]);
+    assert.equal(l.take("up", "a", "t").ok, true);
+    assert.equal(l.take("up", "a", "t").ok, false);
+  });
+
+  test("config check ties accounts and tools to names", () => {
+    const run = (v, ctx) => { const e = [], w = []; checkRateLimit(v, (m) => e.push(m), { ...ctx, warn: (m) => w.push(m) }); return { e, w }; };
+    const base = { upstream: "up", accounts: ["a", "b"], pools: ["p"], dynamic: false };
+    assert.deepEqual(run({ accounts: { a: { perMinute: 1 } } }, base).e, []);
+    assert.ok(run({ accounts: { p: { perMinute: 1 } } }, base).e[0].includes("pool name"));
+    assert.ok(run({ accounts: { zz: { perMinute: 1 } } }, base).e[0].includes("not an account"));
+    const dyn = run({ accounts: { zz: { perMinute: 1 } } }, { ...base, dynamic: true });
+    assert.deepEqual(dyn.e, []); assert.equal(dyn.w.length, 1);
+    assert.equal(run({ perMinute: 1, tools: { up__send: { perMinute: 1 } } }, base).w.length, 1);
+    assert.equal(run({ perMinute: 1, tools: { send: { perMinute: 1 } } }, base).w.length, 0);
+  });
+
   test("config check", () => {
     const errs = (v) => { const e = []; checkRateLimit(v, (m) => e.push(m)); return e; };
     assert.deepEqual(errs(undefined), []);

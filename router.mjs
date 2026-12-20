@@ -26,13 +26,14 @@ Env: ACCTMUX_{CONFIG,PORT,IDLE_MS,MAX_BODY,SOCKET,TOKEN}`);
 const { state } = await import("./lib/runtime.mjs");
 const { loadAttempt, anyLoaded, closeEntry, signalGroup } = await import("./lib/workers.mjs");
 const { serve } = await import("./lib/http.mjs");
+const { flushAudit } = await import("./lib/surface.mjs");
 
 const servers = [];
 const shutdown = () => {
   const kids = [...state.values()].flatMap((s) => [...s.children.values()]);
   const groups = kids.map((e) => e.pid).filter(Boolean);
   // Exit once children and listeners are closed and no child process group is left; otherwise SIGKILL the groups at 3 s.
-  Promise.all([...kids.map(closeEntry), ...servers.map((sv) => new Promise((r) => sv.close(r)))])
+  Promise.all([...kids.map(closeEntry), ...servers.map((sv) => new Promise((r) => sv.close(r))), flushAudit(1000)])
     .then(() => { if (!groups.some((g) => signalGroup(g, 0))) process.exit(0); });
   setTimeout(() => { for (const g of groups) signalGroup(g, "SIGKILL"); process.exit(0); }, 3000);
 };

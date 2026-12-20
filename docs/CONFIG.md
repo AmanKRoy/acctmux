@@ -181,11 +181,17 @@ Opt-in. Add a top-level `audit` section and the router appends one JSON line per
 | `file` | required | Log path (`~` expands). Parent directories are created with mode 0700. |
 | `maxBytes` | 10485760 | Rotate when the next line would pass this size (minimum 1024). |
 | `keep` | 5 | Rotated files kept: `audit.jsonl.1` (newest) to `.N`; older ones are deleted. |
-| `chain` | false | Add `prev`, the SHA-256 of the previous line's text, so a removed or edited line is detectable. The chain continues across restarts and rotation. |
+| `chain` | false | Add `prev`, the SHA-256 of the previous line's text, so a removed or edited line is detectable. The chain continues across restarts and rotation (from `audit.jsonl.1` when the live file is empty or missing). Needs a single writer, see below. |
 
-A line holds `t` (ISO time), `upstream`, `tool` (upstream's name), `exposed` (name the client saw), `requested` (account or pool the call asked for, after the default is applied), `account` (the account or pool member that actually served it; `null` if the call never reached one), `outcome` (`ok`, `error`, `denied`, `rate_limited`), `ms` and `argsHash`. `argsHash` is the SHA-256 of the arguments as JSON with keys sorted at every level, without the account selector. The arguments themselves are never written.
+A line holds `t` (ISO time), `upstream`, `tool` (upstream's name), `exposed` (name the client saw), `requested` (account or pool the call asked for, after the default is applied), `account` (the account or pool member that actually served it; `null` if the call never reached one), `outcome` (`ok`, `error`, `denied`, `rate_limited`), `ms` and `argsHash`. `argsHash` is an HMAC-SHA256 of the arguments as JSON with keys sorted at every level (nesting beyond 64 levels hashes as a fixed marker), without the account selector. The key is 32 random bytes in `<file>.key` (mode 0600, created once, never overwritten, never through a symlink; a key that is loose or the wrong size is replaced, which makes older hashes incomparable). Without the key, small or guessable arguments cannot be recovered from the log; with it you can check whether a call used given arguments. The arguments themselves are never written.
 
-The file is created with mode 0600 and opened append-only without following symlinks. An existing file with looser permissions is repaired to 0600 (and that is logged) instead of refused, because refusing would silently drop the trail. Writes run off the call path; if one fails the router logs one line to stderr, the call is unaffected, and logging resumes when writes work again. `denied` means the account or pool policy refused the tool; unknown tools and accounts count as `error`.
+Only names the config knows are recorded. An unknown tool or account is written as `"?"` with its length in `toolLen` or `requestedLen`, and every string field is cut at 128 characters, so text a client pastes into a call never reaches the log.
+
+The file is created with mode 0600 and opened append-only without following symlinks. An existing file with looser permissions is repaired to 0600 (and that is logged) instead of refused, because refusing would silently drop the trail. Writes run off the call path; if one fails the router logs one line to stderr, the call is unaffected, and logging resumes when writes work again. `denied` is set by the router where it refuses a call itself (account or pool policy, no pool member allowed to run the tool, the `requireAccountFor` gate), never from message text, so an upstream cannot fake it. `rate_limited` means every attempt of the call was refused by the limiter. Unknown tools and accounts count as `error`.
+
+If more lines arrive than the disk takes (1000 waiting), the extra ones are dropped, one line is logged, and `{"t":...,"dropped":N}` is written when logging resumes. On SIGTERM/SIGINT the router waits up to 1 s for queued lines.
+
+**Several routers, one file.** stdio setups run one router per client. Each write checks the file's real size, so rotation and the size limit hold, and a router skips a rotation another one just did. Two routers rotating at the very same instant can still lose one rotated file. `chain: true` assumes a single writer: a router that finds the file changed by someone else re-reads the last line before writing, but two simultaneous writes can still fork the chain. Give each router its own `audit.file` when you need an intact chain.
 
 ## Rate limits
 
@@ -201,7 +207,9 @@ Opt-in, per upstream. A token bucket refills at `perMinute` and holds `burst` ca
 - `tools.<name>` adds a bucket per (account, tool); the call needs room in both.
 - A refused call returns an MCP error result (`isError`) with `Retry after N seconds` and is never sent to the upstream. It is recorded as `rate_limited` in the audit log.
 - Pools are limited per member, not per pool: the call is limited by the member the pool picked. A member with an empty bucket is skipped and the pool tries the next member; when all are empty the call fails with the rate limit text.
-- Buckets are keyed only on upstream, account (or pool member) and tool name, never on anything the client sends. At most 2048 buckets are kept; idle ones are dropped first. Limits are held in memory and reset when the router restarts.
+- `accounts` keys must be account names of that upstream; a pool name is refused (limit its member accounts instead). With `accounts.root` the accounts are scanned at runtime, so an unknown key is only warned about. A `tools` key that starts with `<upstream>__` is warned about: use the upstream's own tool name.
+- A token is spent before the call starts; a call that then fails to start (for example a login problem) does not get it back.
+- Buckets are keyed only on upstream, account (or pool member) and tool name, never on anything the client sends. At most 2048 buckets are kept; idle ones, then the least recently used, are dropped first. Refill uses a monotonic clock, so wall-clock changes do not matter. Limits are held in memory and reset when the router restarts.
 
 ## Health, status and metrics endpoints
 
