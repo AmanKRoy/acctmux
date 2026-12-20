@@ -138,6 +138,22 @@ Clashes are counted among the upstreams that have loaded, because tool lists are
 If an upstream fails to start, the others keep working and the router retries it on a later request.
 `config.multi.example.json` shows google-workspace-mcp plus taylorwilsdon's `workspace-mcp` side by side.
 
+## Circuit breaker
+
+Per upstream, opt-in: `"breaker": true` (defaults) or `"breaker": {"failures": 5, "cooldownMs": 30000}`. Absent or `false` means off.
+
+The breaker is kept per (upstream, account) and counts consecutive failures. After `failures` in a row it opens: calls to that account fail at once with a clear error and the upstream is not touched. After `cooldownMs` it is half-open and lets exactly one call (the probe) through; any answer closes it, a failure opens it for another cooldown. Any answer from the upstream resets the count.
+
+- Counted: a call that timed out (`callTimeoutMs`), or failed because the child crashed, closed its pipe or could not be written to.
+- Not counted: errors the router makes itself (policy denials, unknown tool or account, validation), quota errors (the pool cooldown handles those), login problems (`authRequired`), error answers the upstream gives (it is alive, including `isError` results), calls the caller aborted, and start failures (the `failTtlMs` back-off already covers a child that cannot start, so it is not penalised twice).
+- Pools: a member whose breaker is open is skipped like a cooling member. When it is half-open the probe is taken by whichever call reaches it first; other calls skip it until the probe ends. This is separate from the pool's quota cooldown.
+
+## Tool list refresh
+
+`"toolsTtlMs": 600000` on an upstream makes the router re-read its tool list (and prompt list) after that many milliseconds. Absent means the lists are read once, as before.
+
+The first `tools/list`, prompt or tool call after the TTL starts a refresh in the background. Callers never wait for it and are served the old list meanwhile. A failed refresh keeps the old list and is tried again after another TTL. If the child sends `notifications/tools/list_changed` (or `prompts/list_changed`) the refresh starts at once. When the tool list changed, clients that listen get `tools/list_changed`. The refreshed list goes through the same cleaning as the first load (duplicate and unusable tools are dropped), and a tool with an argument named like the selector keeps the old list. A changed prompt list is served from the next `prompts/list`; there is no change notification for prompts.
+
 ## Tests
 `npm install && npm test` runs `node --test tests/` against a fake stdio upstream; no Google account is needed.
 Set `TEST_SDK_ROOT` to a directory holding `node_modules/@modelcontextprotocol/server` (plus `client` and `node`; defaults to the repo itself). Tests run with a throwaway `HOME`.
