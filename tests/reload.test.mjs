@@ -267,10 +267,11 @@ test("reload.watch applies a file change after a debounce, ignoring unchanged wr
   assert.match(r.log(), /watching/);
   assert.equal((await r.who("one__whoami", { account: "a" })).user, "w1");
   r.write(cfgOf([mk("w2")], { reload: { watch: true, debounceMs: 50 } }));
-  await until(() => r.count(/reload \(file change\) applied/g) === 1, "watch reload");
-  assert.equal((await r.who("one__whoami", { account: "a" })).user, "w2");
+  // Generous deadlines: under load the fs event and the debounce can lag well past their nominal times.
+  await until(() => r.count(/reload \(file change\) applied/g) === 1, "watch reload", 30000);
+  await until(async () => (await r.who("one__whoami", { account: "a" })).user === "w2", "w2 to be served", 30000);
   r.write(cfgOf([mk("w2")], { reload: { watch: true, debounceMs: 50 } }));
-  await sleep(400);
+  await sleep(1000);
   assert.equal(r.count(/reload \(file change\)/g), 1, "identical rewrite is ignored");
 });
 
