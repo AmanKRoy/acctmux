@@ -203,6 +203,23 @@ Opt-in, per upstream. A token bucket refills at `perMinute` and holds `burst` ca
 - Pools are limited per member, not per pool: the call is limited by the member the pool picked. A member with an empty bucket is skipped and the pool tries the next member; when all are empty the call fails with the rate limit text.
 - Buckets are keyed only on upstream, account (or pool member) and tool name, never on anything the client sends. At most 2048 buckets are kept; idle ones are dropped first. Limits are held in memory and reset when the router restarts.
 
+## Health, status and metrics endpoints
+
+The listener serves four read-only `GET` paths next to `/mcp`:
+
+| Path | Auth | Answer |
+|---|---|---|
+| `/_healthz` | none | `200 ok`. Liveness only: no data, no upstream contact. Unauthenticated on purpose so a supervisor can probe it. |
+| `/_readyz` | bearer | `200 ready` once at least one upstream has loaded its tools, else `503`. |
+| `/_status` | bearer | JSON: version, uptime, and per upstream the accounts (child running or not, last start failure with time, count and a redacted message, cached login failure), tool count and pool member cooldowns with the ISO time they recover. |
+| `/metrics` | bearer | Prometheus text: `acctmux_calls_total{upstream,tool,outcome}`, `acctmux_child_starts_total`, `acctmux_child_failures_total`, `acctmux_pool_cooldown_members`. |
+
+Everything except `/_healthz` goes through the same checks as `/mcp`: the bearer token (when `auth` is configured), the Host check on TCP and the refusal of requests that carry an `Origin` header. Output never contains env values, command arguments or tokens; failure messages have token-shaped strings and the configured env values removed and are cut to 200 characters. Metric series are capped at 1000 label sets; further ones are folded into a single `overflow="true"` series.
+
+## acctmux doctor
+
+`acctmux doctor` loads the config (an invalid config prints every error and exits 1), then for every account of every upstream starts the child the same way the router does, runs `initialize` and `tools/list`, and prints one line each: `OK   upstream/account: N tools` or `FAIL upstream/account: reason` (redacted). Four checks run at a time, each limited to 15 seconds (`ACCTMUX_DOCTOR_TIMEOUT_MS` changes that). Every child's process group is stopped before the command ends. The exit code is 0 when all checks pass and 1 otherwise. A check does not call tools, so no interactive login is started; an upstream configured with `authRequired` that asks for a login fails the check. Stop the running router first if it holds an exclusive lock on the same profiles.
+
 ## Tests
 `npm install && npm test` runs `node --test tests/` against a fake stdio upstream; no Google account is needed.
 Set `TEST_SDK_ROOT` to a directory holding `node_modules/@modelcontextprotocol/server` (plus `client` and `node`; defaults to the repo itself). Tests run with a throwaway `HOME`.

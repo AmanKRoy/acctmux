@@ -5,6 +5,10 @@ if (process.argv[2] === "init") {
   const { init } = await import("./lib/init.mjs");
   process.exit(init(process.argv.slice(3)));
 }
+if (process.argv[2] === "doctor") {
+  const { doctor } = await import("./lib/doctor.mjs");
+  process.exit(await doctor());
+}
 if (process.argv.includes("--version") || process.argv.includes("-v")) {
   console.log(PKG.version);
   process.exit(0);
@@ -12,6 +16,7 @@ if (process.argv.includes("--version") || process.argv.includes("-v")) {
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(`${PKG.name} ${PKG.version}
 Usage: ${PKG.name} [--help] [--version]
+       ${PKG.name} doctor   (start every account once, list its tools, print OK or FAIL per account; exit 1 on any failure)
        ${PKG.name} init [--preset NAME] [--accounts a,b] [--no-auth]   (write a starter config and token; see docs/SETUP-FOR-AGENTS.md)
 Config: $ACCTMUX_CONFIG or ~/.config/acctmux/config.json (see config.example.json)
 Env: ACCTMUX_{CONFIG,PORT,IDLE_MS,MAX_BODY,SOCKET,TOKEN}`);

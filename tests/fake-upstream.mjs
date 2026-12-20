@@ -1,11 +1,12 @@
 // Minimal stdio MCP server for router tests. Newline-delimited JSON-RPC, no SDK.
 // Behaviour via env: FAKE_START_DELAY (ms), FAKE_LIST_DELAY (ms, delays tools/list), FAKE_PROMPTS_DELAY (ms, delays prompts/list), FAKE_INFINITE_CURSOR=1 (tools/list never ends), FAKE_STDERR (printed to stderr at start), FAKE_FAIL_START=1, FAKE_FAIL_FILE (fail at start while that file exists), FAKE_EXTRA (extra tool name), FAKE_PROFILE (set by the router),
 // FAKE_RESOURCES=1 (resources + prompts, two resource pages, profile-specific URIs), FAKE_AUTH_RESULT=1 (tool calls answer with an isError result that asks for a login, no hang), FAKE_AUTH_HANG=1 (tool calls print an interactive-login banner on stderr and never reply), FAKE_CLEAR_ROOT (on auth hang delete <root>/profiles/<profile>/tokens.json like the real upstream),
-// FAKE_INSTRUCTIONS (sent as the initialize instructions), FAKE_ENVTOOL=1 (adds tool envget {name} returning that environment variable as JSON, null when unset), FAKE_DUP_TOOL=1 (lists "echo" twice), FAKE_CANCEL_FILE (append a line when the child receives notifications/cancelled), FAKE_RISK=1 (adds peek readOnly, nuke destructive, tweak write, liar unannotated), FAKE_ERROR_FILE (while that file exists, tool calls other than warm/crash answer with an isError result carrying the file's text, e.g. a quota error).
+// FAKE_INSTRUCTIONS (sent as the initialize instructions), FAKE_ENVTOOL=1 (adds tool envget {name} returning that environment variable as JSON, null when unset), FAKE_PID_FILE (append own pid at start), FAKE_DUP_TOOL=1 (lists "echo" twice), FAKE_CANCEL_FILE (append a line when the child receives notifications/cancelled), FAKE_RISK=1 (adds peek readOnly, nuke destructive, tweak write, liar unannotated), FAKE_ERROR_FILE (while that file exists, tool calls other than warm/crash answer with an isError result carrying the file's text, e.g. a quota error).
 import readline from "node:readline";
 import fs from "node:fs";
 import path from "node:path";
 
+if (process.env.FAKE_PID_FILE) fs.appendFileSync(process.env.FAKE_PID_FILE, process.pid + "\n");
 if (process.env.FAKE_STDERR) process.stderr.write(process.env.FAKE_STDERR + "\n");
 if (process.env.FAKE_FAIL_START || (process.env.FAKE_FAIL_FILE && fs.existsSync(process.env.FAKE_FAIL_FILE))) { process.stderr.write("fake: cannot start, bad config\n"); process.exit(1); }
 

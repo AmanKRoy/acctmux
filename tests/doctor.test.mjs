@@ -1,0 +1,64 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROUTER = path.join(HERE, "..", "router.mjs");
+const FAKE = path.join(HERE, "fake-upstream.mjs");
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "acctmux-doctor-"));
+after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+
+let n = 0;
+function doctor(config, env = {}) {
+  const file = path.join(TMP, `cfg-${++n}.json`);
+  fs.writeFileSync(file, JSON.stringify(config), { mode: 0o600 });
+  const r = spawnSync(process.execPath, [ROUTER, "doctor"], { env: { PATH: process.env.PATH, HOME: TMP, ACCTMUX_CONFIG: file, ...env }, encoding: "utf8", timeout: 30000 });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+const up = (extra = {}) => ({ name: "fk", command: process.execPath, args: [FAKE], envPass: "^(PATH|HOME)$", defaultAccount: "a", accounts: ["a", "b"], ...extra });
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test("doctor passes when every account starts and lists tools, and leaves no child running", () => {
+  const pids = path.join(TMP, "pids");
+  const r = doctor({ upstreams: [up({ env: { FAKE_PID_FILE: pids } })] });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /OK\s+fk\/a: \d+ tools/);
+  assert.match(r.out, /OK\s+fk\/b: \d+ tools/);
+  const list = fs.readFileSync(pids, "utf8").trim().split("\n").map(Number);
+  assert.ok(list.length >= 2);
+  for (const pid of list) assert.equal(alive(pid), false, `child ${pid} still running`);
+});
+
+test("doctor exits 1 and names the failing account, other accounts still reported", () => {
+  const r = doctor({ upstreams: [up({ accounts: { a: {}, b: { env: { FAKE_FAIL_START: "1" } } } })] });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /OK\s+fk\/a/);
+  assert.match(r.out, /FAIL fk\/b: /);
+  assert.match(r.out, /1 of 2 checks failed/);
+});
+
+test("doctor times out a hung start, redacts its reason, and kills the child", () => {
+  const pids = path.join(TMP, "pids-slow");
+  const secret = "supersecretvalue-123456";
+  const r = doctor({ upstreams: [up({ accounts: ["a"], env: { FAKE_START_DELAY: "60000", FAKE_PID_FILE: pids, FAKE_USER: secret } })] }, { ACCTMUX_DOCTOR_TIMEOUT_MS: "800" });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /FAIL fk\/a: .*timed out/);
+  assert.ok(!r.out.includes(secret));
+  for (const pid of fs.readFileSync(pids, "utf8").trim().split("\n").map(Number)) assert.equal(alive(pid), false);
+});
+
+test("doctor rejects an invalid config with exit 1 before starting anything", () => {
+  const r = doctor({ upstreams: [up({ bogusKey: 1 })] });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /unknown key "bogusKey"/);
+});
+
+test("doctor reports an account whose upstream asks for an interactive login as FAIL", () => {
+  const r = doctor({ upstreams: [up({ accounts: ["a"], env: { FAKE_STDERR: "Please authorize this app" }, authRequired: { match: "authorize", message: "login needed for {account}" } })] });
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.out, /FAIL fk\/a: .*(login needed for a|Connection closed)/);
+});
