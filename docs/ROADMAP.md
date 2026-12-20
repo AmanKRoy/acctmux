@@ -1,7 +1,7 @@
 # Roadmap
 
 ## Current state
-Config-driven, multi-upstream, with per-account policy and account pools. 155 offline tests plus lint in CI. Verified on real accounts with Google Workspace servers, Tavily, Notion and GitHub. Seven automated reviews are archived in `docs/reviews/` (Claude agents reviewing the code, not human audits). See README.md, docs/CONFIG.md, docs/ARCHITECTURE.md and docs/REVIEW.md.
+Config-driven, multi-upstream, with per-account policy and account pools. Offline tests plus lint in CI. Verified on real accounts with Google Workspace servers, Tavily, Notion and GitHub. Seven automated reviews are archived in `docs/reviews/` (Claude agents reviewing the code, not human audits). See README.md, docs/CONFIG.md, docs/ARCHITECTURE.md and docs/REVIEW.md.
 
 ## Planned
 - Rerun the benchmarks that need real Google accounts (warm-call latency, cold account) on the SDK v2 router; 2026-10-25 re-measured only the credential-free ones.
@@ -9,7 +9,7 @@ Config-driven, multi-upstream, with per-account policy and account pools. 155 of
 
 ## Known limits
 - For 2025-era clients an explicit `notifications/cancelled` sent as a separate request is not honoured (a client disconnect is, and so is a 2026-07-28 stream close), and progress is not forwarded.
-- Prompts and resources come from the default account only.
+- Prompts and resources are served to the main token only; `prompts/get` and `resources/list` use the default account, `resources/read` accepts any account.
 - The Google presets target `@dguido/google-workspace-mcp`; for Google accounts a natively multi-account server may be a better fit (see "When not to use it" in the README).
 
 ## Related work

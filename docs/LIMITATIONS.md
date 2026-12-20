@@ -2,12 +2,12 @@
 
 ## Known limits
 
-- Prompts and resources come from the default account only.
+- Prompts and resources are served to the main token only (not to scoped clients). `prompts/get` and `resources/list` use the default account; `resources/read` accepts any account through the namespaced URI.
 - 2025-era clients: a separate `notifications/cancelled` request is not honoured. A client disconnect is, and so is a 2026-07-28 stream close.
-- Progress notifications are not forwarded.
+- Progress notifications are not forwarded. The call timeout is `callTimeoutMs` per upstream (default 300 s).
 - Without auth, any local process can fill the SDK's cap on open `subscriptions/listen` streams. `init` enables auth by default.
 - Tool names can change at runtime when an upstream that was down at start loads later.
-- Omitting `account` uses the default account, also for destructive tools, unless the upstream sets `requireAccount`.
+- Omitting `account` uses the default account, also for destructive tools, unless the upstream sets `requireAccount` or `requireAccountFor`.
 - Only Google (two servers), Tavily, Notion and GitHub have been run through it.
 - The real Tavily quota-exhausted error has not been observed.
 

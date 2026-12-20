@@ -174,6 +174,16 @@ describe("rate limit unit", () => {
     assert.ok(errs({ perMinute: 5, accounts: [] }).some((m) => m.includes("accounts")));
     assert.ok(errs({ perMinut: 5 }).some((m) => m.includes("unknown key")));
   });
+
+  test("config check keeps numbers finite and within bounds", () => {
+    const errs = (v) => { const e = []; checkRateLimit(v, (m) => e.push(m)); return e; };
+    assert.deepEqual(errs({ perMinute: 1e9, burst: 1e9 }), []);
+    assert.deepEqual(errs({ perMinute: 0.001, burst: 1 }), []);
+    assert.ok(errs({ perMinute: 1e300 }).some((m) => m.includes("perMinute")));
+    assert.ok(errs({ perMinute: 1e-320 }).some((m) => m.includes("perMinute")));
+    assert.ok(errs({ perMinute: 5, burst: 1e300 }).some((m) => m.includes("burst")));
+    assert.ok(errs({ perMinute: 5, tools: { t: { perMinute: Infinity } } }).some((m) => m.includes("rateLimit.tools.t.perMinute")));
+  });
 });
 
 describe("rate limit integration", () => {

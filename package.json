@@ -25,6 +25,8 @@
     "config.*.json",
     "docs/ARCHITECTURE.md",
     "docs/CONFIG.md",
+    "docs/LIMITATIONS.md",
+    "docs/UPGRADING.md",
     "docs/SETUP-FOR-AGENTS.md",
     "scripts/dguido-to-taylor.mjs",
     "systemd/",

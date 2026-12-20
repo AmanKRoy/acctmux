@@ -30,6 +30,21 @@ jobs:
           HOME="$d" ./node_modules/.bin/acctmux 2>err.log || test $? -eq 1
           grep -q "no config file" err.log
 
+  clean-home:
+    # The suite must not depend on the developer's own setup: an empty HOME and no ACCTMUX_CONFIG / ACCTMUX_TOKEN.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - name: run the tests with an empty HOME and no ACCTMUX_CONFIG or ACCTMUX_TOKEN
+        run: |
+          h=$(mktemp -d)
+          test -z "$(ls -A "$h")"
+          env -u ACCTMUX_CONFIG -u ACCTMUX_TOKEN HOME="$h" XDG_CONFIG_HOME="$h/.config" npm test
+
   newest-sdk:
     runs-on: ubuntu-latest
     steps:

@@ -4,6 +4,7 @@ import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync, execFileSync } from "node:child_process";
 import { loadUsage, loadPools, memberState, pickMember, noMemberMessage, callPool, fetchUsage, usageSig, PROBE_GRACE_MS } from "../lib/pool.mjs";
 
 const TTL = 1000;
@@ -294,5 +295,39 @@ describe("usage lookups go through the SSRF-guarded client", () => {
       await run;
       assert.equal(s.usage.get("a"), undefined);
     } finally { release(); await closeAll(srv.s); }
+  });
+});
+
+describe("usage keyFile is read without blocking", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acctmux-keyfifo-"));
+  test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // fetchUsage runs in a child with a deadline: a blocking read of a FIFO would never return, and a sync read cannot be timed out in-process.
+  const run = (keyFile) => spawnSync(process.execPath, ["--input-type=module", "-e", `
+    const { fetchUsage } = await import(process.argv[1]);
+    const { loadPools } = await import(process.argv[1]);
+    const p = loadPools({ name: "up", accounts: ["a"], defaultAccount: "a", policy: {}, pools: { p: { members: ["a"], failoverMatch: "q", tools: ["t"], usage: { url: "http://127.0.0.1:9/u", keyFile: process.argv[2], used: "u", limit: "l" } } } }).get("p");
+    const s = { u: { name: "up" }, pools: new Map([["p", p]]), usage: new Map(), usageTry: new Map() };
+    await fetchUsage(s, p, "a");
+    console.log(JSON.stringify({ tried: s.usageTry.has("a") }));
+  `, path.join(import.meta.dirname, "..", "lib", "pool.mjs"), keyFile], { encoding: "utf8", timeout: 5000 });
+
+  test("a FIFO as keyFile fails the lookup instead of hanging the router", () => {
+    const fifo = path.join(dir, "a.fifo");
+    execFileSync("mkfifo", [fifo]);
+    const r = run(fifo);
+    assert.equal(r.error, undefined, "fetchUsage hung on the FIFO");
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /"tried":true/);
+    assert.match(r.stderr, /usage lookup failed: .*not a regular file/);
+  });
+
+  test("a key file with a loose mode is still read (a warning only)", () => {
+    const f = path.join(dir, "loose.key");
+    fs.writeFileSync(f, "K\n", { mode: 0o644 });
+    fs.chmodSync(f, 0o644);
+    const r = run(f);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /readable by other users/);
+    assert.doesNotMatch(r.stderr, /not a regular file|readable by others; run/);
   });
 });
