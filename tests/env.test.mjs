@@ -67,17 +67,22 @@ describe("expandVars", () => {
     assert.equal(run("$${X} and $HOME and {account}", { X: "1" }).out, "${X} and $HOME and {account}");
     assert.equal(run("${A}${B}", { A: "1", B: "2" }).out, "12");
   });
-  test("unset and malformed references are reported by name", () => {
+  test("unset references are reported by name; shell forms are left alone", () => {
     const r = run("x ${NOPE_VAR}", {});
     assert.equal(r.errs.length, 1);
     assert.match(r.errs[0], /NOPE_VAR/);
-    assert.equal(run("${1bad}", {}).errs.length, 1);
-    assert.equal(run("${unterminated", {}).errs.length, 1);
+    for (const sh of ["${1bad}", "${unterminated", "${x%%y}", "${#arr[@]}", "$(date)"]) assert.deepEqual(run(sh, {}), { out: sh, errs: [] }, sh);
+  });
+  test("the router token cannot be expanded under another name", () => {
+    const r = run("--t=${ACCTMUX_TOKEN}", { ACCTMUX_TOKEN: "s3cret-value" });
+    assert.equal(r.out, "--t=");
+    assert.equal(r.errs.length, 1);
+    assert.doesNotMatch(r.errs[0], /s3cret/);
   });
 });
 
 test("forbidden list covers code-loading variables and not PATH", () => {
-  for (const k of ["NODE_OPTIONS", "LD_PRELOAD", "ld_library_path", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "ENV", "PYTHONSTARTUP", "PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS"]) assert.ok(isForbiddenEnv(k), k);
+  for (const k of ["NODE_OPTIONS", "LD_PRELOAD", "ld_library_path", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "ENV", "PYTHONSTARTUP", "PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS", "BASH_FUNC_x%%", "npm_config_node_options", "DOTNET_STARTUP_HOOKS"]) assert.ok(isForbiddenEnv(k), k);
   for (const k of ["PATH", "TAVILY_API_KEY", "ENVIRONMENT", "HOME"]) assert.ok(!isForbiddenEnv(k), k);
 });
 
@@ -128,10 +133,13 @@ describe("running router", () => {
     assert.equal(await r.envget("ACCTMUX_OTHER", token), "o");
     assert.equal(await r.envget("ACCTMUX_TOKEN", token), null);
   });
-  test("child does not get the token when the config env sets it from ${VAR}", async () => {
+  test("config that expands the router token into a child is refused", () => {
     const token = "u".repeat(32);
-    const r = await start({ upstreams: [fake({ env: { ACCTMUX_TOKEN: "${ACCTMUX_TOKEN}", FAKE_ENVTOOL: "1" } })] }, { ACCTMUX_TOKEN: token });
-    assert.equal(await r.envget("ACCTMUX_TOKEN", token), null);
+    const r = tryConfig({ upstreams: [fake({ env: { OTHER: "${ACCTMUX_TOKEN}" }, args: [FAKE, "--t=${ACCTMUX_TOKEN}"] })] }, { ACCTMUX_TOKEN: token });
+    assert.equal(r.status, 1);
+    assert.match(r.err, /env\.OTHER refers to ACCTMUX_TOKEN/);
+    assert.match(r.err, /args\[1\] refers to ACCTMUX_TOKEN/);
+    assert.doesNotMatch(r.err, new RegExp(token));
   });
   test("${VAR} expands in command, args, env and account env; escape stays literal", async () => {
     const r = await start({ upstreams: [fake({

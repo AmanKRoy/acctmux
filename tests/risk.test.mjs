@@ -82,6 +82,8 @@ test("router: destructive and unannotated calls need the selector, read-only kee
   assert.equal((await r.call("liar")).isError, true);
   assert.equal((await r.call("echo", { text: "x" })).isError, true);
   assert.equal((await r.call("nuke", { account: "b" })).content[0].text, "nuke");
+  assert.equal((await r.call("nuke", { account: null })).isError, true, "null selector must not fall back to the default account");
+  assert.equal((await r.call("nuke", { account: 5 })).isError, true);
   assert.equal((await r.call("peek")).content[0].text, "peek");
   assert.equal((await r.call("tweak")).content[0].text, "tweak");
 });
