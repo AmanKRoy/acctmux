@@ -285,7 +285,7 @@ test("lossy JSON (duplicate keys, huge integers) is refused; a BOM is accepted; 
     fs.writeFileSync(f, '{"id": 12345678901234567890, "mcpServers": {}}');
     r = s.run("cursor");
     assert.equal(r.code, 1);
-    assert.match(r.err, /too large/);
+    assert.match(r.err, /cannot be rewritten/);
     fs.writeFileSync(f, "{ // c\n}");
     assert.match(s.run("cursor").err, /comments/);
     fs.writeFileSync(f, '\ufeff{"keep": 1.5, "mcpServers": {"a": {"n": [1, {"k": 1}, {"k": 2}]}}}');
@@ -442,5 +442,87 @@ test("ACCTMUX_PORT does not override an explicit config port (router precedence)
     fs.writeFileSync(path.join(s.home, ".config", "acctmux", "config.json"), "{}");
     assert.equal(s.run("windsurf").code, 0);
     assert.match(fs.readFileSync(path.join(s.home, ".codeium", "windsurf", "mcp_config.json"), "utf8"), /:19999\/mcp/);
+  } finally { s.clean(); }
+});
+
+// Deep-review E10: numbers the JSON round trip would change make connect refuse instead of rewriting.
+test("refuses to rewrite a file whose numbers would change (exponents, overflow, -0), keeps ones that round-trip", () => {
+  const s = sandbox();
+  try {
+    const f = cursorFile(s.home);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    for (const raw of ['{"id":9007199254740993e0}', '{"x":1e400}', '{"x":-0}', '{"x":0.1234567890123456789}', '{"x":12345678901234567890}']) {
+      fs.writeFileSync(f, raw);
+      const r = s.run("cursor");
+      assert.equal(r.code, 1, raw);
+      assert.match(r.err, /cannot be rewritten without changing its value/);
+      assert.equal(fs.readFileSync(f, "utf8"), raw);
+    }
+    fs.writeFileSync(f, '{"a":1.5e3,"b":0.1,"c":1E2,"d":-2.50,"e":0,"f":9007199254740992}');
+    assert.equal(s.run("cursor").code, 0);
+  } finally { s.clean(); }
+});
+
+// E11: only the mcp-remote bridge shape connect writes counts as ours.
+test("--uninstall keeps an unrelated npx entry that merely mentions the URL, removes the real bridge entry", () => {
+  const s = sandbox();
+  try {
+    const url = "http://[::1]:19000/mcp";
+    const cd = path.join(s.home, ".config", "Claude", "claude_desktop_config.json");
+    fs.mkdirSync(path.dirname(cd), { recursive: true });
+    fs.writeFileSync(cd, JSON.stringify({ mcpServers: { acctmux: { command: "npx", args: ["other-client", url] } } }));
+    assert.equal(s.run("claude-desktop", "--uninstall").code, 1);
+    assert.ok(JSON.parse(fs.readFileSync(cd, "utf8")).mcpServers.acctmux);
+    assert.equal(s.run("claude-desktop", "--uninstall", "--force").code, 0);
+  } finally { s.clean(); }
+});
+
+// E32
+test("refuses when only scoped clients are configured (root /mcp is closed), still allows --uninstall", () => {
+  const s = sandbox({ auth: false });
+  try {
+    const cfgFile = path.join(s.home, ".config", "acctmux", "config.json");
+    fs.writeFileSync(cfgFile, JSON.stringify({ port: 19000, clients: { alice: { tokenSha256: "a".repeat(64) } } }));
+    const r = s.run("cursor");
+    assert.equal(r.code, 1);
+    assert.match(r.err, /scoped clients \(alice\).*closed/);
+    assert.ok(!fs.existsSync(cursorFile(s.home)));
+    assert.equal(s.run("cursor", "--uninstall").code, 0);
+    // With a main token the root endpoint is open to it: fine.
+    fs.writeFileSync(cfgFile, JSON.stringify({ port: 19000, auth: { token: TOKEN }, clients: { alice: { tokenSha256: "a".repeat(64) } } }));
+    assert.equal(s.run("cursor").code, 0);
+  } finally { s.clean(); }
+});
+
+// E33
+test("updating the token replaces a differently cased Authorization header", () => {
+  const s = sandbox();
+  try {
+    const f = seed(s, { mcpServers: { acctmux: { url: "http://[::1]:19000/mcp", headers: { authorization: "Bearer old", "X-Keep": "1" } } } });
+    assert.equal(s.run("cursor").code, 0);
+    const h = JSON.parse(fs.readFileSync(f, "utf8")).mcpServers.acctmux.headers;
+    assert.deepEqual(h, { "X-Keep": "1", Authorization: `Bearer ${TOKEN}` });
+  } finally { s.clean(); }
+});
+
+// E34
+test("never writes a file larger than the limit it enforces on input", () => {
+  const s = sandbox();
+  try {
+    const f = cursorFile(s.home);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    // Compact input that only fits compact: pretty-printing would exceed the limit, so connect keeps it compact.
+    const compact = JSON.stringify({ data: "a".repeat(1048576 - 1000), l: Array.from({ length: 100 }, () => 1) });
+    fs.writeFileSync(f, compact);
+    assert.equal(s.run("cursor").code, 0);
+    assert.ok(fs.statSync(f).size <= 1048576);
+    assert.equal(s.run("cursor").code, 0); // still manageable afterwards
+    // Even compact does not fit: refuse, file untouched, no backup.
+    const big = JSON.stringify({ data: "a".repeat(1048576 - 120) });
+    fs.writeFileSync(f, big);
+    const r = s.run("cursor");
+    assert.equal(r.code, 1);
+    assert.match(r.err, /larger than/);
+    assert.equal(fs.readFileSync(f, "utf8"), big);
   } finally { s.clean(); }
 });
