@@ -168,6 +168,41 @@ Every tool is classified from its MCP annotations: `read` (`readOnlyHint: true`)
 
 The upstream's own annotations are passed to the client unchanged. Annotations come from the upstream, so only enable this for upstreams you trust to report them honestly, and use `risk` to correct the rest.
 
+## Audit log
+
+Opt-in. Add a top-level `audit` section and the router appends one JSON line per `tools/call`:
+
+```json
+{ "audit": { "file": "~/.local/state/acctmux/audit.jsonl", "maxBytes": 10485760, "keep": 5, "chain": false } }
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `file` | required | Log path (`~` expands). Parent directories are created with mode 0700. |
+| `maxBytes` | 10485760 | Rotate when the next line would pass this size (minimum 1024). |
+| `keep` | 5 | Rotated files kept: `audit.jsonl.1` (newest) to `.N`; older ones are deleted. |
+| `chain` | false | Add `prev`, the SHA-256 of the previous line's text, so a removed or edited line is detectable. The chain continues across restarts and rotation. |
+
+A line holds `t` (ISO time), `upstream`, `tool` (upstream's name), `exposed` (name the client saw), `requested` (account or pool the call asked for, after the default is applied), `account` (the account or pool member that actually served it; `null` if the call never reached one), `outcome` (`ok`, `error`, `denied`, `rate_limited`), `ms` and `argsHash`. `argsHash` is the SHA-256 of the arguments as JSON with keys sorted at every level, without the account selector. The arguments themselves are never written.
+
+The file is created with mode 0600 and opened append-only without following symlinks. An existing file with looser permissions is repaired to 0600 (and that is logged) instead of refused, because refusing would silently drop the trail. Writes run off the call path; if one fails the router logs one line to stderr, the call is unaffected, and logging resumes when writes work again. `denied` means the account or pool policy refused the tool; unknown tools and accounts count as `error`.
+
+## Rate limits
+
+Opt-in, per upstream. A token bucket refills at `perMinute` and holds `burst` calls (default `perMinute`, at least 1):
+
+```json
+{ "name": "notion", "rateLimit": { "perMinute": 60, "burst": 10,
+    "accounts": { "work": { "perMinute": 120 } },
+    "tools": { "send_email": { "perMinute": 5, "burst": 2 } } } }
+```
+
+- `perMinute`/`burst` at the top apply to each account separately. `accounts.<name>` replaces them for that account.
+- `tools.<name>` adds a bucket per (account, tool); the call needs room in both.
+- A refused call returns an MCP error result (`isError`) with `Retry after N seconds` and is never sent to the upstream. It is recorded as `rate_limited` in the audit log.
+- Pools are limited per member, not per pool: the call is limited by the member the pool picked. A member with an empty bucket is skipped and the pool tries the next member; when all are empty the call fails with the rate limit text.
+- Buckets are keyed only on upstream, account (or pool member) and tool name, never on anything the client sends. At most 2048 buckets are kept; idle ones are dropped first. Limits are held in memory and reset when the router restarts.
+
 ## Tests
 `npm install && npm test` runs `node --test tests/` against a fake stdio upstream; no Google account is needed.
 Set `TEST_SDK_ROOT` to a directory holding `node_modules/@modelcontextprotocol/server` (plus `client` and `node`; defaults to the repo itself). Tests run with a throwaway `HOME`.
