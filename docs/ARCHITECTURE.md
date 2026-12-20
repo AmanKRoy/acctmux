@@ -68,6 +68,7 @@ tool list changed.
   execs in place, so the SDK's pid is the group id). `closeEntry()` closes the client, then sends SIGTERM to the rest of the
   group and SIGKILL 2 s later. This stops the real server that `npx`, `uvx` or `sh -c` start one level down, which the SDK
   (it signals only the direct pid) would leave orphaned. Without `/usr/bin/setsid` (or off Linux) only the direct child is stopped.
+- **Login rule**: a child keeps the `authRequired` match and message it started with, so an in-flight call uses its own worker's rule even after a reload changed the config. A call that waited on a child a reload replaced is re-admitted against the new policy.
 - **Environment**: `spawnSpec` (`reload.mjs`) builds what a child gets: `envPass`-matched `process.env`, upstream and per-account `env`
   with `{account}` and `${VAR}` expanded (`env.mjs`), the `profileEnv` variable, minus the router's own secrets. `doctor.mjs` and the
   reload reuse key use the same function, so they cannot drift from the real spawn.
@@ -110,13 +111,15 @@ size capped).
 
 ### Hot reload
 `reloader.mjs` (SIGHUP, optionally a file watch with `reload.watch`) re-reads the config and applies it without a restart:
-- The new file is parsed and validated completely first; any error keeps the running config. Reloads never overlap.
+- The new file is parsed and validated completely first; any error keeps the running config, including an `auth` section that would fail startup (the running auth stays either way). Reloads never overlap.
 - `reload.mjs diff` compares the two configs: upstreams (keep, start, stop, changed) and (upstream, account) pairs. A live child is reused
   only if its reuse key (`childKey`, a hash of the spawn spec plus `authRequired` and `warmup`) is unchanged.
 - Everything that can fail is checked before the first change. Upstream settings are then swapped in place on the existing records, so
   in-flight requests keep a consistent view. Pools whose settings did not change keep their live object.
 - Replaced or removed children leave the table at once (new calls start fresh ones) and are closed, process group included, when their
   in-flight calls end or after `reload.graceMs` (default 30 s). Until then they sit in `retiring`.
+- The file's order is applied: upstream order decides which wins a tool-name collision, account order the implicit default account, and client grants read live upstream names.
+- Pool and breaker results carry a generation (`genOf`): a late quota error or verdict from a replaced account or superseded probe is ignored, and a breaker is reset when a reload changes or disables it.
 - `resetAccount` forgets what the router learned about a replaced or removed account (failures, login state, breaker, pool cooldown and
   usage), so new credentials do not inherit the old ones' penalties.
 - Settings that are read once at startup (listeners, limits, auth, SDK location, audit, redaction, `searchMode`, `clients`) are
@@ -133,7 +136,7 @@ Redaction fails closed: input that is not a string, is too large to scan or make
 - **Logs**: every log line and a failed child's stderr are scrubbed (`redact`, default on).
 - **/_status**: always scrubbed, whatever `redact` says, and never contains env, args, command or token values (`status.mjs`).
 - **Tool results**: `redactResults` (top level, overridable per upstream) scrubs results after the forward and the pool checks (which need the
-  raw text). It is decided when the call is admitted, so a reload mid-call cannot change it. Errors thrown by a forward or pool are
+  raw text). It is decided when the call, prompt read or resource read is admitted, so a reload mid-call cannot change it. Router-generated errors are scrubbed too. Errors thrown by a forward or pool are
   scrubbed like results.
 - **Prompts and resources**: `prompts/get`, `resources/list` and `resources/read` keep their shape under `redactResults`; their errors are
   scrubbed, and a listed resource whose URI holds a secret is left out.
@@ -145,7 +148,7 @@ Opt-in (`audit`, `audit.mjs`). One JSON line per `tools/call` is queued off the 
 can read, with size-based rotation (`maxBytes`, `keep`). Arguments are never written, only an HMAC-SHA256 of their canonical JSON under a
 random key kept next to the log. With `chain` every line carries the SHA-256 of the previous line. The line holds upstream, requested
 and actual account, tool, client slug, outcome (`ok`, `error`, `denied`, `rate_limited`) and duration; names that the config does not know
-are recorded as `?` plus a length. The file is opened without blocking and refused if it is not a regular file or is a symlink. The
+are recorded as `?` plus a length. Each record is capped to `maxBytes` on its own (strings shortened, `truncated: true`, else a minimal record). The file is opened without blocking and refused if it is not a regular file or is a symlink. The
 queue is flushed on shutdown.
 
 ### Operator endpoints

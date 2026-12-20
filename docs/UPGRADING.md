@@ -50,6 +50,15 @@ Each of these is a startup error that names the key. Detect: `acctmux doctor` (i
 | `idleMs`, `connectTimeoutMs`, `loadWaitMs`, `failTtlMs`, `accountPollMs`, `callTimeoutMs`, `reload.graceMs` and `reload.debounceMs` must be whole numbers of milliseconds, at most 2147483647 (`graceMs` and `debounceMs` may be 0). | Round the value or lower it. |
 | A malformed client `allow` or `deny` (not a list of strings) is listed with the other errors. | Make it a list of tool names. |
 
+| `tcp` must be `true` or `false`. | Use a boolean. |
+| A `selector` (top level or per upstream) may not be `prototype` or a name `Object.prototype` has (`constructor`, `toString`, `__proto__`, `hasOwnProperty`, `valueOf`, ...). | Pick another name, such as `account`. |
+| A pool `cooldownMs` must be at most 2147483647. | Lower it. |
+| A pool `usage.url` must be an http(s) URL with a host (`https://` alone is refused). | Write the full URL. |
+| `accounts` must not be empty, and in object form each entry must be an object (`{}` for no extra env; `null` or a string is refused). | Fix the entries. |
+| `authRequired.match` and `resultMatch` must be non-empty strings and `message` a string; `warmup.arguments` must be an object; `selectorDescription` must be a string. | Fix the type, or delete the key. An empty `resultMatch` used to turn login detection off silently. |
+| A client with `upstreams: []` or `accounts: {}` is refused. | List what it may use, or omit the key for no limit. |
+| More env keys need `allowUnsafeEnv`: `GIT_PAGER`, `GIT_ASKPASS`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_SSH`, `GIT_PROXY_COMMAND`, `GIT_EXTERNAL_DIFF`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_TEMPLATE_DIR`, `SSH_ASKPASS`, `SUDO_ASKPASS`, `LESSOPEN`, `LESSCLOSE`, `PYTHONBREAKPOINT`, `SSLKEYLOGFILE`, `OPENSSL_CONF`, `OPENSSL_MODULES`. | List the exact name in that upstream's `allowUnsafeEnv`, or remove it (see 2). |
+
 `audit.file` must be a regular file or absent (a FIFO or directory is refused), and an existing file with loose permissions is set back to 0600 on every open.
 
 ### 7. A Unix socket that cannot be tested stops startup
@@ -70,7 +79,19 @@ For a client in `clients`, an `allow` or `deny` entry that starts with `<configu
 - A client limited to some accounts of an upstream sees only that upstream's `instructionsOverride`, and the server identity `acctmux`.
 - `acctmux connect` reads the port from the config, not from `ACCTMUX_PORT`.
 - The `stateful`, `sessionTtlMs` and `maxSessions` keys are accepted but ignored with a warning.
+- Reload order matters now: reordering `upstreams` changes which one keeps a clashing tool name, and reordering object-form `accounts` changes the implicit default account. A client grant like `b__echo` follows live upstream names, so it matches only that upstream's tool.
+- A pool call that waited on a child a reload replaced is re-checked against the new policy, and a call keeps the redaction setting it started with.
 - A non-string account selector (a number, an object) is refused instead of using the default account. `null` counts as not given: it uses the default account only when the upstream sets neither `requireAccount` nor `requireAccountFor`, otherwise the call is refused as if the selector were missing.
+
+### 10. Reload refuses an invalid `auth` section
+
+Auth is restart-only, but a reload now also validates it: a token under 16 characters, `auth` without a token, an unreadable token file or a client token equal to the main token is rejected and the router logs "keeping the current config". Before, such a file reloaded fine and then failed at the next restart. Detect: that log line after `SIGHUP`, or `acctmux doctor`. Fix: correct the auth section.
+
+### 11. `acctmux connect` is stricter
+
+- It refuses a client file with a number that would not read back identically (an integer beyond 2^53, a long decimal, `-0`), and a `<file>.acctmux.bak` that is not a regular file. Fix: write the number as a string or shorter value in that file, or remove the odd backup.
+- `connect --uninstall` removes an `npx` `acctmux` entry only if it is exactly `npx -y mcp-remote[@version] <url>`. Anything else exits 1; check the entry, then add `--force` to remove it anyway.
+- It exits 1 and writes nothing when `clients` is configured without a main token, because `/mcp` is closed and the entry would only get 401. Fix: add `auth` for the root endpoint, or configure the client by hand with `/mcp/<slug>` and its own token.
 
 ## New opt-in settings worth turning on
 
