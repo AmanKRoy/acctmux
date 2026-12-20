@@ -138,6 +138,18 @@ Clashes are counted among the upstreams that have loaded, because tool lists are
 If an upstream fails to start, the others keep working and the router retries it on a later request.
 `config.multi.example.json` shows google-workspace-mcp plus taylorwilsdon's `workspace-mcp` side by side.
 
+## Risk gating
+Every tool is classified from its MCP annotations: `read` (`readOnlyHint: true`), `write` (`readOnlyHint` not true and `destructiveHint: false`) or `destructive`. Following the MCP spec, `destructiveHint` defaults to true unless the tool is read-only, so a tool with no annotations counts as `destructive` (fail safe). `readOnlyHint: true` together with `destructiveHint: true` is also `destructive`.
+
+- `requireAccountFor`: `"none"` (default, nothing changes), `"write"` or `"destructive"`. For tools at that level or above, the selector becomes a required argument: `tools/list` marks it required with no default, and a call that omits it is refused with an error that names the selector and the accounts, instead of using `defaultAccount`. Read-only tools keep using the default. A pool name counts as choosing an account. This is finer than `requireAccount`, which makes the selector required for every tool.
+- `risk`: overrides for upstreams whose annotations are missing or wrong: `{"readOnly": ["list_items"], "destructive": ["export_all"]}`. A tool in both lists is `destructive`.
+
+```json
+{"name": "mail", "preset": "google-workspace", "requireAccountFor": "destructive", "risk": {"readOnly": ["search_emails"]}}
+```
+
+The upstream's own annotations are passed to the client unchanged. Annotations come from the upstream, so only enable this for upstreams you trust to report them honestly, and use `risk` to correct the rest.
+
 ## Tests
 `npm install && npm test` runs `node --test tests/` against a fake stdio upstream; no Google account is needed.
 Set `TEST_SDK_ROOT` to a directory holding `node_modules/@modelcontextprotocol/server` (plus `client` and `node`; defaults to the repo itself). Tests run with a throwaway `HOME`.
