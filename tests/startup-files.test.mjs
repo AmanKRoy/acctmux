@@ -136,7 +136,7 @@ describe("port and timer ranges (A54)", () => {
     assert.equal(errs({ port: 65535 }), "");
   });
   test("timers must be whole numbers no larger than setTimeout supports", () => {
-    assert.match(errs({ idleMs: 2 ** 31 }), /idleMs must be a whole number of milliseconds between 1 and 2147483647/);
+    assert.match(errs({ idleMs: 2 ** 31 }), /idleMs must be a positive number of milliseconds \(whole, at most 2147483647\)/);
     assert.match(errs({ accountPollMs: 0.5 }), /accountPollMs/);
     assert.match(errs({ reload: { graceMs: 1e12 } }), /reload\.graceMs must be a whole number/);
     assert.match(errs({ upstreams: [up({ callTimeoutMs: 1e10 })] }), /callTimeoutMs/);
