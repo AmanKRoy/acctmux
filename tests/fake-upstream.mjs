@@ -1,7 +1,7 @@
 // Minimal stdio MCP server for router tests. Newline-delimited JSON-RPC, no SDK.
 // Behaviour via env: FAKE_START_DELAY (ms), FAKE_LIST_DELAY (ms, delays tools/list), FAKE_PROMPTS_DELAY (ms, delays prompts/list), FAKE_INFINITE_CURSOR=1 (tools/list never ends), FAKE_STDERR (printed to stderr at start), FAKE_FAIL_START=1, FAKE_FAIL_FILE (fail at start while that file exists), FAKE_EXTRA (extra tool name), FAKE_PROFILE (set by the router),
 // FAKE_RESOURCES=1 (resources + prompts, two resource pages, profile-specific URIs), FAKE_AUTH_RESULT=1 (tool calls answer with an isError result that asks for a login, no hang), FAKE_AUTH_HANG=1 (tool calls print an interactive-login banner on stderr and never reply), FAKE_CLEAR_ROOT (on auth hang delete <root>/profiles/<profile>/tokens.json like the real upstream),
-// FAKE_DUP_TOOL=1 (lists "echo" twice), FAKE_CANCEL_FILE (append a line when the child receives notifications/cancelled), FAKE_ERROR_FILE (while that file exists, tool calls other than warm/crash answer with an isError result carrying the file's text, e.g. a quota error).
+// FAKE_INSTRUCTIONS (sent as the initialize instructions), FAKE_DUP_TOOL=1 (lists "echo" twice), FAKE_CANCEL_FILE (append a line when the child receives notifications/cancelled), FAKE_ERROR_FILE (while that file exists, tool calls other than warm/crash answer with an isError result carrying the file's text, e.g. a quota error).
 import readline from "node:readline";
 import fs from "node:fs";
 import path from "node:path";
@@ -42,7 +42,7 @@ function call(name, args) {
 async function handle(m) {
   if (m.method === "initialize") {
     if (delay) await new Promise((r) => setTimeout(r, delay));
-    return send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {}, ...(process.env.FAKE_RESOURCES ? { resources: {}, prompts: {} } : {}) }, serverInfo: { name: "fake", version: "1.0.0" } } });
+    return send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {}, ...(process.env.FAKE_RESOURCES ? { resources: {}, prompts: {} } : {}) }, serverInfo: { name: "fake", version: "1.0.0" }, ...(process.env.FAKE_INSTRUCTIONS ? { instructions: process.env.FAKE_INSTRUCTIONS } : {}) } });
   }
   if (m.method === "notifications/cancelled" && process.env.FAKE_CANCEL_FILE) fs.appendFileSync(process.env.FAKE_CANCEL_FILE, "cancelled\n");
   if (m.id === undefined) return;

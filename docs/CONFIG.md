@@ -138,6 +138,17 @@ Clashes are counted among the upstreams that have loaded, because tool lists are
 If an upstream fails to start, the others keep working and the router retries it on a later request.
 `config.multi.example.json` shows google-workspace-mcp plus taylorwilsdon's `workspace-mcp` side by side.
 
+## Secret redaction and instruction caps
+
+Two top-level keys control secret scrubbing; both must be `true` or `false`.
+
+- `redact` (default `true`): router log lines and each child's stderr tail are scrubbed before they are logged or put in a start error.
+- `redactResults` (default `false`; also accepted per upstream, which overrides the top level): tool results returned to the client are scrubbed, both text content blocks and `structuredContent`. Image and audio `data` is left alone. It is off by default because the entropy rule can mangle legitimate payloads such as base64 file contents or long ids; turn it on when you would rather lose data than leak a token. The raw result is still what `authRequired.resultMatch` and pool `failoverMatch` see; scrubbing happens after them.
+
+Recognised: GitHub, Google (`ya29.`, `1//`, `AIza`), AWS, Slack, Stripe, `sk-` (OpenAI/Anthropic) keys, JWTs, `Bearer`/`Basic` credentials, PEM private keys, `scheme://user:pass@` URLs, `key=value` and `"key": "value"` where the key names a token, secret, password or API key, and long random-looking strings (32+ characters of letters and digits with high entropy; UUIDs and git/sha256 hashes are exempt). A match becomes `[REDACTED:<rule>]` and keeps no character of the secret. It fails closed: input that is not a string, is over 8 MiB, or makes a rule throw becomes `[REDACTED:unscannable]` (for a result, an error result with that text).
+
+Upstream `instructions` are capped at 4096 bytes per upstream and 16384 bytes in total, cut on a UTF-8 character boundary with a `[truncated by acctmux]` note. Control and bidi characters are removed, role tags such as `<system>` or `</instructions>` and chat tokens like `<|im_start|>` have their angle brackets replaced, and a line starting with `[name]` is changed to `(name)` so an upstream cannot imitate the router's own headers. `instructionsOverride` is yours and is not altered. These limits are fixed.
+
 ## Tests
 `npm install && npm test` runs `node --test tests/` against a fake stdio upstream; no Google account is needed.
 Set `TEST_SDK_ROOT` to a directory holding `node_modules/@modelcontextprotocol/server` (plus `client` and `node`; defaults to the repo itself). Tests run with a throwaway `HOME`.
