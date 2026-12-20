@@ -3,12 +3,12 @@
   "name": "io.github.AmanKRoy/acctmux",
   "description": "Multi-account router for MCP servers: one endpoint for several Gmail, Notion, GitHub or API-key accounts, with per-account tool policy and key pools",
   "repository": { "url": "https://github.com/AmanKRoy/acctmux", "source": "github" },
-  "version": "0.1.2",
+  "version": "0.2.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "acctmux",
-      "version": "0.1.2",
+      "version": "0.2.0",
       "transport": { "type": "stdio" }
     }
   ]

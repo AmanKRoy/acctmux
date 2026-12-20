@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-20
 
 ### Changed
 - Audit lines carry `client` (the scoped client's slug, `null` for the main token), and rate-limit buckets are per client. Metrics report `rate_limited` and `breaker_open` instead of `router_error`, and a call the breaker refuses spends no rate-limit token. A reload now applies `rateLimit` changes and breaker setting changes; changes to `audit`, `redact`, `redactResults`, `searchMode` and `clients` log "restart required".

@@ -28,7 +28,7 @@
   <a href="#documentation">Documentation</a>
 </p>
 
-> **Status: 0.1.0, experimental.** Tested mainly on Linux and used by the author. It is not yet a mature, independently audited product. See [known limitations](docs/LIMITATIONS.md).
+> **Status: 0.2.0, experimental.** Tested mainly on Linux and used by the author. It is not yet a mature, independently audited product. See [known limitations](docs/LIMITATIONS.md).
 
 ## Who needs this
 

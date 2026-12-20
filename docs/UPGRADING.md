@@ -1,6 +1,6 @@
-# Upgrading from 0.1.2
+# Upgrading from 0.1.2 to 0.2.0
 
-This release is still 0.1.x, but several checks are now strict. A config that worked before can be refused at start. Nothing is migrated for you: the router prints every problem at once and exits, so the old install keeps running until you fix the file. Run `acctmux doctor` before restarting; it loads and validates the config first and prints every error.
+Version 0.2.0 makes several checks strict. A config that worked before can be refused at start. Nothing is migrated for you: the router prints every problem at once and exits, so the old install keeps running until you fix the file. Run `acctmux doctor` before restarting; it loads and validates the config first and prints every error.
 
 ## Breaking changes
 
