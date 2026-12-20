@@ -304,6 +304,30 @@ The first `tools/list`, prompt or tool call after the TTL starts a refresh in th
 - When the tool list changed (a different order or key order is not a change), clients that listen get `tools/list_changed`, and the warning about policy entries naming unknown tools is repeated.
 - The refreshed list goes through the same cleaning as the first load (duplicate and unusable tools are dropped), and a tool with an argument named like the selector keeps the old list. A changed prompt list is served from the next `prompts/list`; there is no change notification for prompts.
 
+## Connecting clients
+`acctmux connect <client> [--uninstall] [--dry-run] [--force] [--config FILE]` adds an `acctmux` entry (endpoint URL plus `Authorization: Bearer` header) to a client's MCP config. The port and token come from your acctmux config (`ACCTMUX_TOKEN`, `auth.token` or `auth.tokenFile`; a token file readable by others is refused, as the router does). The token is written in plain text into the client file, so a file that was group or world readable is changed to mode 600 (the command says so). The command's own output shows the token as `***`.
+
+| Client | File (Linux; macOS and Windows use the usual app-data folders) | Key |
+|---|---|---|
+| `claude-code` | not edited: prints `claude mcp add ...` / `claude mcp remove acctmux` | |
+| `claude-desktop` | `~/.config/Claude/claude_desktop_config.json` (stdio via the pinned `mcp-remote` bridge, needs `npx`) | `mcpServers` |
+| `cursor` | `~/.cursor/mcp.json` | `mcpServers` |
+| `vscode` | `~/.config/Code/User/mcp.json` | `servers` |
+| `windsurf` | `~/.codeium/windsurf/mcp_config.json` | `mcpServers` |
+
+Safety rules:
+- The file must be a plain JSON object of at most 1 MiB. Files with comments or trailing commas (JSONC), duplicate keys, integers beyond 2^53, a dangling symlink or a non-regular file are refused without a write. A leading BOM is accepted. A symlinked config is edited through the link.
+- Only the `acctmux` entry is added, updated or removed. An update keeps fields you added (`disabled`, `autoApprove`, `timeout`, extra headers or env); ours win on conflict.
+- `--uninstall` removes the entry only if it points at the endpoint this command would write (or is the `mcp-remote` shape for it). Any other `acctmux` entry is left alone with an error unless you add `--force`.
+- The first change copies the file to `<file>.acctmux.bak` (never overwritten). Later changes to a file that differs from that copy first make `<file>.acctmux.<timestamp>.bak`; the three newest of those are kept.
+- Writes go to a temp file in the same directory and are renamed into place; the write is abandoned if the file changed in the meantime. The mode is kept (600 for new files) except for the tightening above.
+- Running it twice reports "already up to date". `--dry-run` shows the result without writing.
+
+To support another client, add a row to `CLIENTS` in `lib/connect.mjs`.
+
+## SSRF guard
+`lib/ssrf.mjs` is a standalone guard for outbound http(s) requests to user-supplied URLs; nothing in the router calls it yet (acctmux has no remote upstreams). `checkUrl(url, { allowPrivate, allowHosts, resolve })` allows only `http:`/`https:` without credentials in the URL, resolves the host and rejects it if ANY address is loopback, private, CGNAT, link-local, multicast, unspecified, reserved, a special-purpose range (documentation, discard, 2001::/23, ORCHIDv2, AS112/AMT anycast), IPv6 unique-local or site-local, or an IPv4 address of those kinds carried inside IPv4-mapped, SIIT, NAT64, 6to4, Teredo (both IPv4 fields) or ISATAP IPv6 forms. Cloud metadata (`169.254.169.254`, `fd00:ec2::/32`), link-local, multicast and unspecified addresses are refused even with `allowPrivate`. `allowHosts` names hosts or IPs whose private addresses are accepted (the name is still resolved). `guardedLookup(opts)` is a `lookup` function for `http.request` that validates every address at connect time, so a DNS answer that changes after the check (rebinding) is refused. `safeFetch(url, init, opts)` combines both over `node:http(s)`: it uses no proxy (proxy environment variables are ignored, since a proxy resolves names itself), follows redirects by hand (default 5), re-validates every hop, never forwards `Host`, `Connection` or `Transfer-Encoding`, and on a redirect to another origin forwards only `Accept*`, `Cache-Control`, `Content-Type`, `Pragma` and `User-Agent` (so `Authorization`, `Cookie` and API-key headers are dropped) and refuses a 307/308 that would resend a request body there. The whole call, body read included, is bounded by `deadlineMs` (default 30 s) and `init.signal`.
+
 ## Tests
 `npm install && npm test` runs `node --test tests/` against a fake stdio upstream; no Google account is needed.
 Set `TEST_SDK_ROOT` to a directory holding `node_modules/@modelcontextprotocol/server` (plus `client` and `node`; defaults to the repo itself). Tests run with a throwaway `HOME`.
