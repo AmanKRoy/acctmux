@@ -10,6 +10,12 @@
 - Omitting `account` uses the default account, also for destructive tools, unless the upstream sets `requireAccount` or `requireAccountFor`.
 - Only Google (two servers), Tavily, Notion and GitHub have been run through it.
 - The real Tavily quota-exhausted error has not been observed.
+- Worker lifecycle: for a few microtasks a call that holds a child but has not yet marked it busy can lose it to an idle-kill or reload close. Such a call fails and can be retried.
+- `connect` has no lock: a client file changed between its last check and the rename can still be overwritten.
+- The tool and prompt catalog is read through one account per upstream and assumed identical for the others; per-account differences are not shown.
+- A call is not pinned to one config version: a reload during a call can change what later steps of it see (pool membership, policy for a call that waited on a replaced child). Redaction is the exception; it is fixed when the call starts.
+- The account poller does not retire an account whose profile directory vanished: its child is stopped only by a reload.
+- Redaction: a password inside a URL is matched up to 300 characters, and `acctmux doctor` scrubs every resolved env value, not just secret-looking ones.
 
 
 ## When not to use it
