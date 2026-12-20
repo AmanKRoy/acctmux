@@ -31,8 +31,8 @@ The config is checked strictly at startup. Every problem is listed at once, then
 The `github` preset also denies `delete_file` and `merge_pull_request`; set `policy` to change that. Credential files are plain text, one per account, mode 600. The versions are pinned on purpose; override `args` to move.
 
 ## Upstream keys
-- `command`, `args`, `env`: how to launch the stdio server. `env` is added to the child's environment. `~` at the start of an `env` value or an `args` entry is expanded to the home directory.
-- `envPass`: regex of parent environment variables passed through. The MCP SDK always adds `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER`; everything else is dropped.
+- `command`, `args`, `env`: how to launch the stdio server. `env` is added to the child's environment. `~` at the start of an `env` value or an `args` entry is expanded to the home directory. `${VAR}` is expanded too, see "Environment hardening and `${VAR}`" below; `env` keys that load foreign code (`NODE_OPTIONS`, `LD_PRELOAD`, ...) are refused unless listed in `allowUnsafeEnv`.
+- `envPass`: regex of parent environment variables passed through. The MCP SDK always adds `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER`; everything else is dropped. `ACCTMUX_TOKEN` is never passed, whatever this regex matches.
 - `requireAccount`: `true` makes the selector a required argument with no default, so a call without it is refused instead of using `defaultAccount`. Recommended for upstreams where acting on the wrong account is costly (mail, calendar). Prompts and resources still use `defaultAccount`.
 - `callTimeoutMs`: how long one tool call may run before the router gives up on it and returns a timeout error (default `300000`, positive number). The child keeps running; only the call is abandoned.
 - `profileEnv`: environment variable the upstream reads to pick a credential set. Set to the account name for every account except `defaultAccount`, where it is unset.
@@ -148,6 +148,13 @@ Two top-level keys control secret scrubbing; both must be `true` or `false`.
 Recognised: GitHub, Google (`ya29.`, `1//`, `AIza`), AWS, Slack, Stripe, `sk-` (OpenAI/Anthropic) keys, JWTs, `Bearer`/`Basic` credentials, PEM private keys, `scheme://user:pass@` URLs, `key=value` and `"key": "value"` where the key names a token, secret, password or API key, and long random-looking strings (32+ characters of letters and digits with high entropy; UUIDs and git/sha256 hashes are exempt). A match becomes `[REDACTED:<rule>]` and keeps no character of the secret. It fails closed: input that is not a string, is over 8 MiB, or makes a rule throw becomes `[REDACTED:unscannable]` (for a result, an error result with that text).
 
 Upstream `instructions` are capped at 4096 bytes per upstream and 16384 bytes in total, cut on a UTF-8 character boundary with a `[truncated by acctmux]` note. Control and bidi characters are removed, role tags such as `<system>` or `</instructions>` and chat tokens like `<|im_start|>` have their angle brackets replaced, and a line starting with `[name]` is changed to `(name)` so an upstream cannot imitate the router's own headers. `instructionsOverride` is yours and is not altered. These limits are fixed.
+
+## Environment hardening and `${VAR}`
+Children never see `ACCTMUX_TOKEN`: it is removed from the child's environment after `envPass` and `env` are applied.
+
+Keys in the config's `env` (top level and `accounts.<name>.env`) that make a program load or run code before it starts are refused with a config error: `NODE_OPTIONS`, `NODE_PATH`, `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, `IFS`, `GCONV_PATH`, `PYTHONSTARTUP`, `PYTHONPATH`, `PYTHONHOME`, `PERL5OPT`, `PERL5LIB`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, and anything starting with `LD_` or `DYLD_` (case-insensitive). To use one on purpose, list it per upstream: `"allowUnsafeEnv": ["NODE_OPTIONS"]`. Presets and `envPass` are not checked (the google-workspace preset passes `NODE_OPTIONS` through `envPass` on purpose); a preset's own `env` is not checked either, only what you write.
+
+String values may use `${VAR}` or `${VAR:-default}` (default used when unset or empty), read from the router's environment when the config loads. Expanded: `command`, `args`, `env` values, `accounts.<name>.env` values, `accounts.root`, `socket`, `auth.token`, `auth.tokenFile`. Not expanded: names, `policy`, `selector`, `envPass`, `warmup`. An unset variable without a default is a config error naming the key and the variable; all errors are listed together. Write `$${VAR}` for a literal `${VAR}` (for example in an `sh -c` script). `{account}` is replaced afterwards, and a plain `$HOME` is left alone. Expanded values are never logged. Upgrading: a config that already contains `${...}` in those fields must escape it as `$${...}`.
 
 ## Tests
 `npm install && npm test` runs `node --test tests/` against a fake stdio upstream; no Google account is needed.

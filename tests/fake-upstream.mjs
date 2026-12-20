@@ -1,7 +1,7 @@
 // Minimal stdio MCP server for router tests. Newline-delimited JSON-RPC, no SDK.
 // Behaviour via env: FAKE_START_DELAY (ms), FAKE_LIST_DELAY (ms, delays tools/list), FAKE_PROMPTS_DELAY (ms, delays prompts/list), FAKE_INFINITE_CURSOR=1 (tools/list never ends), FAKE_STDERR (printed to stderr at start), FAKE_FAIL_START=1, FAKE_FAIL_FILE (fail at start while that file exists), FAKE_EXTRA (extra tool name), FAKE_PROFILE (set by the router),
 // FAKE_RESOURCES=1 (resources + prompts, two resource pages, profile-specific URIs), FAKE_AUTH_RESULT=1 (tool calls answer with an isError result that asks for a login, no hang), FAKE_AUTH_HANG=1 (tool calls print an interactive-login banner on stderr and never reply), FAKE_CLEAR_ROOT (on auth hang delete <root>/profiles/<profile>/tokens.json like the real upstream),
-// FAKE_INSTRUCTIONS (sent as the initialize instructions), FAKE_DUP_TOOL=1 (lists "echo" twice), FAKE_CANCEL_FILE (append a line when the child receives notifications/cancelled), FAKE_ERROR_FILE (while that file exists, tool calls other than warm/crash answer with an isError result carrying the file's text, e.g. a quota error).
+// FAKE_INSTRUCTIONS (sent as the initialize instructions), FAKE_ENVTOOL=1 (adds tool envget {name} returning that environment variable as JSON, null when unset), FAKE_DUP_TOOL=1 (lists "echo" twice), FAKE_CANCEL_FILE (append a line when the child receives notifications/cancelled), FAKE_ERROR_FILE (while that file exists, tool calls other than warm/crash answer with an isError result carrying the file's text, e.g. a quota error).
 import readline from "node:readline";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,6 +23,7 @@ const tools = [
   { name: "echo", description: "echo text", inputSchema: obj({ text: { type: "string" } }, ["text"]) },
 ];
 if (process.env.FAKE_ACCT_TOOL) tools.push({ name: "acctool", description: "has its own account argument", inputSchema: obj({ account: { type: "string" } }) });
+if (process.env.FAKE_ENVTOOL) tools.push({ name: "envget", description: "value of one environment variable", inputSchema: obj({ name: { type: "string" } }, ["name"]) });
 if (process.env.FAKE_DUP_TOOL) tools.push({ name: "echo", description: "second echo", inputSchema: obj() });
 if (process.env.FAKE_EXTRA) tools.push({ name: process.env.FAKE_EXTRA, description: "extra", inputSchema: obj() });
 
@@ -35,6 +36,7 @@ function call(name, args) {
   if (name === "warm") { warmed = true; return text("warm"); }
   if (name === "status") return warmed ? text("ok") : text("Drive service not initialized", true);
   if (name === "echo") return text(args.text);
+  if (name === "envget") return text(JSON.stringify(process.env[args.name] ?? null));
   if (name === "acctool") return text("acct=" + args.account);
   return text(name);
 }
