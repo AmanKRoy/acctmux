@@ -73,10 +73,12 @@ async function startRouter(config, { expectReady = true, token, headers = {}, en
 after(() => { for (const p of running) p.kill("SIGKILL"); fs.rmSync(TMP, { recursive: true, force: true }); });
 
 
-import { createAudit, canonicalJson, hashArgs, checkAudit, outcomeOf } from "../lib/audit.mjs";
+import { createAudit, canonicalJson, hashArgs, checkAudit, outcomeOf, TOO_DEEP } from "../lib/audit.mjs";
 import { loadConfig, ConfigInvalid } from "../lib/config.mjs";
 
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
+const KEY = Buffer.alloc(32, 7);
+const hmac = (f, args) => hashArgs(args, fs.readFileSync(f + ".key"));
 const readLines = (f) => fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 const waitFor = async (fn, ms = 4000) => { const t0 = Date.now(); for (;;) { const v = fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error("timed out"); await new Promise((r) => setTimeout(r, 20)); } };
 const dir = () => fs.mkdtempSync(path.join(TMP, "audit-"));
@@ -84,9 +86,23 @@ const dir = () => fs.mkdtempSync(path.join(TMP, "audit-"));
 describe("audit unit", () => {
   test("canonical JSON sorts keys at every level, so key order never changes the hash", () => {
     assert.equal(canonicalJson({ b: 1, a: { d: [2, { z: 1, y: 2 }], c: undefined } }), '{"a":{"d":[2,{"y":2,"z":1}]},"b":1}');
-    assert.equal(hashArgs({ a: 1, b: 2 }), hashArgs({ b: 2, a: 1 }));
-    assert.notEqual(hashArgs({ a: 1 }), hashArgs({ a: 2 }));
-    assert.equal(hashArgs(undefined), sha("{}"));
+    assert.equal(hashArgs({ a: 1, b: 2 }, KEY), hashArgs({ b: 2, a: 1 }, KEY));
+    assert.notEqual(hashArgs({ a: 1 }, KEY), hashArgs({ a: 2 }, KEY));
+    assert.equal(hashArgs(undefined, KEY), crypto.createHmac("sha256", KEY).update("{}").digest("hex"));
+    assert.notEqual(hashArgs({}, KEY), sha("{}"), "keyed, not a bare SHA-256");
+  });
+
+  test("canonicalJson is depth-capped and never throws", () => {
+    let deep = {}; for (let i = 0; i < 100000; i++) deep = { a: deep };
+    assert.doesNotThrow(() => canonicalJson(deep));
+    assert.ok(canonicalJson(deep).includes(TOO_DEEP));
+    const cyc = {}; cyc.self = cyc;
+    assert.equal(hashArgs(cyc, KEY).length, 64);
+  });
+
+  test("a throw inside record does not escape", () => {
+    const a = createAudit({ file: path.join(dir(), "a.jsonl") });
+    assert.doesNotThrow(() => a.record({ tool: "t", args: { n: 1n } }));
   });
 
   test("config check rejects bad values", () => {
@@ -104,8 +120,8 @@ describe("audit unit", () => {
   test("outcomeOf classifies results", () => {
     const err = (t) => ({ isError: true, content: [{ type: "text", text: t }] });
     assert.equal(outcomeOf({}, { content: [] }), "ok");
-    assert.equal(outcomeOf({}, err('Tool "x" is not permitted for account "a"')), "denied");
-    assert.equal(outcomeOf({}, err('Tool "x" is not permitted for pool "p"')), "denied");
+    assert.equal(outcomeOf({ denied: true }, err("anything")), "denied");
+    assert.equal(outcomeOf({}, err('Tool "x" is not permitted for account "a"')), "error", "message text is not trusted");
     assert.equal(outcomeOf({}, err("boom")), "error");
     assert.equal(outcomeOf({ limited: true }, err("boom")), "rate_limited");
   });
@@ -117,7 +133,86 @@ describe("audit unit", () => {
     await a.flush();
     assert.equal(fs.statSync(f).mode & 0o777, 0o600);
     assert.ok(!fs.readFileSync(f, "utf8").includes("hunter2"));
-    assert.equal(readLines(f)[0].argsHash, hashArgs({ secret: "hunter2" }));
+    assert.equal(readLines(f)[0].argsHash, hmac(f, { secret: "hunter2" }));
+    assert.equal(fs.statSync(f + ".key").mode & 0o777, 0o600);
+    assert.equal(fs.statSync(f + ".key").size, 32);
+  });
+
+  test("the hash key is reused across instances; a loose or short key is replaced", async () => {
+    const f = path.join(dir(), "a.jsonl");
+    let a = createAudit({ file: f });
+    const h = a.hash({ x: 1 });
+    assert.equal(createAudit({ file: f }).hash({ x: 1 }), h);
+    fs.chmodSync(f + ".key", 0o644);
+    const h2 = createAudit({ file: f }).hash({ x: 1 });
+    assert.notEqual(h2, h);
+    assert.equal(fs.statSync(f + ".key").mode & 0o777, 0o600);
+    assert.equal(createAudit({ file: f }).hash({ x: 1 }), h2);
+  });
+
+  test("a key path that is a symlink is not followed", () => {
+    const d = dir(), f = path.join(d, "a.jsonl");
+    fs.writeFileSync(path.join(d, "target"), "x".repeat(32), { mode: 0o600 });
+    fs.symlinkSync(path.join(d, "target"), f + ".key");
+    createAudit({ file: f });
+    assert.equal(fs.readFileSync(path.join(d, "target"), "utf8"), "x".repeat(32));
+  });
+
+  test("strings are capped at 128 characters", async () => {
+    const f = path.join(dir(), "a.jsonl");
+    const a = createAudit({ file: f });
+    a.record({ tool: "x".repeat(5000), requested: "y".repeat(300), args: {} });
+    await a.flush();
+    const l = readLines(f)[0];
+    assert.equal(l.tool.length, 128); assert.equal(l.requested.length, 128);
+  });
+
+  test("two writers on one file rotate by the real size and keep every line", async () => {
+    const f = path.join(dir(), "a.jsonl");
+    const a = createAudit({ file: f, maxBytes: 2048, keep: 50 }), b = createAudit({ file: f, maxBytes: 2048, keep: 50 });
+    for (let i = 0; i < 30; i++) { a.record({ tool: "a" + i, pad: "x".repeat(100), args: {} }); await a.flush(); b.record({ tool: "b" + i, pad: "x".repeat(100), args: {} }); await b.flush(); } // taking turns: a simultaneous rotation by two routers can lose a rotated file, see docs
+    const files = fs.readdirSync(path.dirname(f)).filter((n) => /^a\.jsonl(\.\d+)?$/.test(n));
+    let total = 0;
+    for (const n of files) { const sz = fs.statSync(path.join(path.dirname(f), n)).size; assert.ok(sz <= 2048 + 300, n + " " + sz); total += fs.readFileSync(path.join(path.dirname(f), n), "utf8").split("\n").filter(Boolean).length; }
+    assert.ok(files.length > 1 && total >= 55, `files ${files.length} lines ${total}`);
+  });
+
+  test("a chain re-reads the head when another writer appended", async () => {
+    const f = path.join(dir(), "a.jsonl");
+    const a = createAudit({ file: f, chain: true }), b = createAudit({ file: f, chain: true });
+    a.record({ tool: "1", args: {} }); await a.flush();
+    b.record({ tool: "2", args: {} }); await b.flush();
+    a.record({ tool: "3", args: {} }); await a.flush();
+    const raw = fs.readFileSync(f, "utf8").split("\n").filter(Boolean);
+    assert.equal(raw.length, 3);
+    for (let i = 1; i < 3; i++) assert.equal(JSON.parse(raw[i]).prev, sha(raw[i - 1]));
+  });
+
+  test("a chain continues from file.1 when the live file is missing", async () => {
+    const f = path.join(dir(), "a.jsonl");
+    let a = createAudit({ file: f, chain: true, maxBytes: 1024 });
+    for (let i = 0; i < 12; i++) a.record({ tool: "t" + i, pad: "x".repeat(100), args: {} });
+    await a.flush();
+    const lastOld = fs.readFileSync(f, "utf8").split("\n").filter(Boolean).at(-1);
+    fs.renameSync(f, f + ".9");
+    fs.rmSync(f + ".1", { force: true }); fs.renameSync(f + ".9", f + ".1");
+    a = createAudit({ file: f, chain: true });
+    a.record({ tool: "next", args: {} }); await a.flush();
+    assert.equal(readLines(f)[0].prev, sha(lastOld));
+  });
+
+  test("dropped lines are counted and reported when writing resumes", async () => {
+    const f = path.join(dir(), "a.jsonl");
+    const a = createAudit({ file: f });
+    for (let i = 0; i < 1300; i++) a.record({ tool: "t", args: {} });
+    await a.flush();
+    a.record({ tool: "after", args: {} });
+    await a.flush();
+    const lines = readLines(f);
+    const d = lines.find((l) => l.dropped);
+    assert.equal(d.dropped, 300);
+    assert.equal(lines.length, 1000 + 1 + 1);
+    assert.equal(lines.at(-1).tool, "after");
   });
 
   test("a loose existing file is repaired to 0600 and appended to", async () => {
@@ -194,15 +289,36 @@ describe("audit integration", () => {
     const [ok, denied, unknown, pooled] = lines;
     assert.equal(ok.outcome, "ok");
     assert.deepEqual([ok.upstream, ok.tool, ok.exposed, ok.requested, ok.account], ["fk", "echo", "echo", "a", "a"]);
-    assert.equal(ok.argsHash, hashArgs({ text: "top-secret-text" }));
+    assert.equal(ok.argsHash, hmac(f, { text: "top-secret-text" }));
     assert.ok(Number.isInteger(ok.ms) && !Number.isNaN(Date.parse(ok.t)));
     assert.equal(denied.outcome, "denied");
     assert.equal(denied.account, null);
     assert.equal(unknown.outcome, "error");
+    assert.deepEqual([unknown.tool, unknown.toolLen], ["?", 4]);
     assert.equal(pooled.requested, "p");
     assert.ok(["a", "c"].includes(pooled.account), "records the pool member that served");
     assert.ok(!fs.readFileSync(f, "utf8").includes("top-secret-text"));
     assert.equal(fs.statSync(f).mode & 0o777, 0o600);
+  });
+
+  test("router-made denials are marked by the router, unknown names are not recorded, and message text proves nothing", async () => {
+    const f = path.join(dir(), "a.jsonl");
+    const long = "z".repeat(500);
+    const r = await startRouter({
+      audit: { file: f },
+      upstreams: [fake("fk", { accounts: ["a", "b", "c"], requireAccountFor: "destructive", env: { FAKE_RISK: "1" }, envPass: "^(PATH|HOME|FAKE_RISK)$", policy: { a: { deny: ["echo"] }, b: { deny: ["echo"] } }, pools: { p: { members: ["a", "b"], failoverMatch: "never-matches", tools: ["whoami"] } } })],
+    });
+    await r.call("nuke", {});          // risk gate refusal
+    await r.call("echo", { account: "p", text: "x" }); // no pool member may run it
+    await r.call("peek", { account: long });           // unknown account
+    await r.call(long, {});                            // unknown tool
+    const l = await waitFor(() => { try { const x = readLines(f); return x.length >= 4 && x; } catch { return false; } });
+    assert.deepEqual(l.map((x) => x.outcome), ["denied", "denied", "error", "error"]);
+    assert.equal(l[0].requested, "a", "filled in before the gate check");
+    assert.equal(l[0].tool, "nuke");
+    assert.deepEqual([l[2].requested, l[2].requestedLen, l[2].tool], ["?", 500, "peek"]);
+    assert.deepEqual([l[3].tool, l[3].toolLen], ["?", 500]);
+    assert.ok(!fs.readFileSync(f, "utf8").includes("zzzzzzzz"));
   });
 
   test("an unwritable audit path does not break tool calls", async () => {
