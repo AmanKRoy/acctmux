@@ -273,6 +273,15 @@ Names are the ones a normal client would see (overrides and clash prefixes appli
 - **Sessions**: the router keeps no protocol sessions, every request is authenticated and served by the handler of the identity that presented the token, so a session id never carries access from one client to another.
 - With `clients` set but no `auth`, `/mcp` is closed (401) instead of open; use a client endpoint, or add `auth`.
 
+## Reloading the config
+Send `SIGHUP` to the router (`kill -HUP <pid>`, or `systemctl --user kill -s HUP acctmux`) to re-read the config file without a restart. Set `"reload": {"watch": true}` to also reload when the file changes (watched by directory, so editors that replace the file work; identical rewrites are ignored). `reload` keys: `watch` (default `false`), `debounceMs` (default `300`), `graceMs` (default `30000`, see below).
+- The new file is parsed and validated completely first. On any error (bad JSON, unknown key, invalid upstream) the router logs every problem, keeps the running config and keeps serving; it never exits on a reload.
+- Each (upstream, account) child is kept when its reuse key is unchanged: command, args, the resolved environment (`envPass` filtering, `env`, per-account `env`, `{account}` and `profileEnv`), `warmup` and `authRequired`. Kept children keep their pid and any state they hold. Only a hash of the key is compared, never logged.
+- A child whose key changed, or whose account or upstream was removed, is taken out of service at once (new calls start a fresh child) and closed, process group included, after its in-flight calls finish or after `graceMs`, whichever comes first.
+- Settings that do not change a child (`callTimeoutMs`, `policy`, `prefix`, `selector`, `selectorDescription`, `instructionsOverride`, `defaultAccount` when no child key moves, `pools`) apply to the next call. Pool cooldown and usage state is kept for members that still exist and dropped for removed ones.
+- If a changed upstream's tool list may differ, it is re-read through the new child in the background. The old list stays until the new one loads, so a failing upstream is never removed from `tools/list`. Clients that listen get `tools/list_changed` when the exposed tools or account choices change.
+- Restart required: `port`, `host`, `tcp`, `socket`, `sdkRoot`, `auth` (and the token), `idleMs`, `maxBody`, `connectTimeoutMs`, `loadWaitMs`, `failTtlMs`, `accountPollMs`. If one of these differs in the file, the reload logs `restart required for ...` and the running values stay; the upstream changes in the same file still apply.
+
 ## Tests
 `npm install && npm test` runs `node --test tests/` against a fake stdio upstream; no Google account is needed.
 Set `TEST_SDK_ROOT` to a directory holding `node_modules/@modelcontextprotocol/server` (plus `client` and `node`; defaults to the repo itself). Tests run with a throwaway `HOME`.
