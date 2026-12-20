@@ -2,6 +2,7 @@
 // Copy a google-workspace-mcp (dguido) login into the credential file format of taylorwilsdon's workspace-mcp,
 // so the same Google account can be served by both upstreams without a second consent screen.
 // usage: dguido-to-taylor.mjs --source <dir with tokens.json + credentials.json> --email <address> --out <dir>
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -20,9 +21,18 @@ if (!tokens.refresh_token || !client?.client_id || !client?.client_secret) {
   process.exit(1);
 }
 
+// The address becomes a file name, so it must be one path component: no separators, no "..", nothing a shell or path would treat specially.
+if (!/^[A-Za-z0-9][A-Za-z0-9._%+@-]*$/.test(email) || email.includes("..")) {
+  console.error("--email must be a plain address (letters, digits and . _ % + @ -), not a path");
+  process.exit(2);
+}
+
 fs.mkdirSync(out, { recursive: true, mode: 0o700 });
 const file = path.join(out, `${email}.json`);
-fs.writeFileSync(file, JSON.stringify({
+// Written to a private exclusive temp file and renamed over the target: an existing file or symlink at the target is replaced, never followed or truncated in place.
+const tmp = path.join(out, `.${email}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+try { fs.writeSync(fd, JSON.stringify({
   token: tokens.access_token ?? null,
   refresh_token: tokens.refresh_token,
   token_uri: client.token_uri ?? "https://oauth2.googleapis.com/token",
@@ -30,6 +40,6 @@ fs.writeFileSync(file, JSON.stringify({
   client_secret: client.client_secret,
   scopes: String(tokens.scope ?? "").split(/\s+/).filter(Boolean),
   expiry: tokens.expiry_date ? new Date(tokens.expiry_date).toISOString().replace("Z", "") : null,
-}), { mode: 0o600 });
-fs.chmodSync(file, 0o600);
+})); } finally { fs.closeSync(fd); }
+try { fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
 console.log(`wrote ${file}`);

@@ -1,12 +1,26 @@
-import { test, describe } from "node:test";
+import { test, describe, after } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createRateLimiter } from "../lib/ratelimit.mjs";
 import { Breaker, breakerOf } from "../lib/breaker.mjs";
 import { searchCall } from "../lib/search.mjs";
 import { restartRequired } from "../lib/reload.mjs";
 import { buildStatus } from "../lib/status.mjs";
-import { anyLoaded } from "../lib/workers.mjs";
-import { state } from "../lib/runtime.mjs";
+
+// lib/runtime.mjs loads the operator's config when imported (and exits without one), so point it at a throwaway fixture first.
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "acctmux-integ-"));
+after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+const CONF = path.join(TMP, "config.json");
+fs.writeFileSync(CONF, JSON.stringify({ upstreams: [{ name: "fx", command: process.execPath, accounts: ["a"] }] }), { mode: 0o600 });
+const prevConfig = process.env.ACCTMUX_CONFIG, prevToken = process.env.ACCTMUX_TOKEN;
+process.env.ACCTMUX_CONFIG = CONF;
+delete process.env.ACCTMUX_TOKEN;
+const { anyLoaded } = await import("../lib/workers.mjs");
+const { state } = await import("../lib/runtime.mjs");
+if (prevConfig === undefined) delete process.env.ACCTMUX_CONFIG; else process.env.ACCTMUX_CONFIG = prevConfig;
+if (prevToken !== undefined) process.env.ACCTMUX_TOKEN = prevToken;
 
 const clock = () => { const c = { t: 1_000_000, now: () => c.t, adv: (ms) => { c.t += ms; } }; return c; };
 
