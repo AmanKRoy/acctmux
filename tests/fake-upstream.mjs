@@ -94,8 +94,10 @@ async function handle(m) {
     if (name === "notify") { send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }); return send({ jsonrpc: "2.0", id: m.id, result: text("notified") }); }
     const errFile = process.env.FAKE_ERROR_FILE;
     if (errFile && name !== "warm" && fs.existsSync(errFile)) { calls++; return send({ jsonrpc: "2.0", id: m.id, result: text(fs.readFileSync(errFile, "utf8"), true) }); }
-    if (process.env.FAKE_AUTH_RESULT && name !== "warm")
+    if (process.env.FAKE_AUTH_RESULT && name !== "warm") {
+      if (process.env.FAKE_AUTH_DELAY) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_AUTH_DELAY))); // FAKE_AUTH_DELAY: answer after that many ms
       return send({ jsonrpc: "2.0", id: m.id, result: text("**ACTION REQUIRED: Google Authentication Needed** open https://example.test/auth", true) });
+    }
     if (process.env.FAKE_AUTH_HANG && name !== "warm") {
       if (process.env.FAKE_CLEAR_ROOT) fs.rmSync(path.join(process.env.FAKE_CLEAR_ROOT, "profiles", process.env.FAKE_PROFILE ?? "", "tokens.json"), { force: true });
       process.stderr.write("noise before\n[x] No valid authentication tokens found. Starting authentication flow...\n");
