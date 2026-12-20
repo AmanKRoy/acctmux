@@ -112,6 +112,12 @@ For upstreams where silently choosing a default account would be risky, set `req
 | **Credential discovery and templating** | Configure accounts as lists, maps, or directory scans; substitute `{account}` in arguments and environment values. |
 | **Safer local transport** | Loopback binding, optional bearer authentication, Unix sockets, Origin/Host checks, and request-body limits. |
 | **Fast failure and recovery** | Optional warm-up calls, clearer login-expiry errors, and exponential backoff for unavailable upstreams. |
+| **Secret redaction** | Tokens, keys and credentials are scrubbed from logs and stderr, and optionally from tool results; it fails closed. |
+| **Scoped clients** | Give each agent its own token and `/mcp/<slug>` endpoint limited to chosen upstreams, accounts and tools. |
+| **Risk gating, audit and rate limits** | Make destructive tools name their account, log every call with hashed arguments, and cap calls per account or tool. |
+| **Tool overrides and search mode** | Rename, re-describe or hide tools, or collapse a large tool list into search, describe and call tools. |
+| **Operations** | Health and status endpoints, Prometheus metrics, `acctmux doctor`, config hot reload, a circuit breaker and tool-list refresh. |
+| **Client setup** | `acctmux connect cursor`, `vscode`, `windsurf`, `claude-desktop` or `claude-code` writes or removes the acctmux entry. |
 | **MCP protocol compatibility** | One endpoint supports the 2026-07-28 protocol natively and older 2025-era clients through the SDK's stateless fallback. Listening clients can receive tool-list change notifications. |
 
 Account selection is explicit, not round-robin, unless you configure a pool. Separate accounts often mean separate data and permissions; they are not interchangeable identities.
