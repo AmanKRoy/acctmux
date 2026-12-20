@@ -13,6 +13,9 @@ const raw = { members: ["a", "b", "c"], failoverMatch: "quota", tools: ["search"
 const pool = (extra = {}) => loadPools(upstream({ p: { ...raw, ...extra } })).get("p");
 const st = () => ({ u: upstream({}), failures: new Map(), cool: new Map(), usage: new Map(), usageTry: new Map() });
 const ok = (text) => ({ content: [{ type: "text", text }] });
+// s.usage holds one slot per lookup signature for each account.
+const put = (s, m, x) => s.usage.set(m, new Map([[x.sig, x]]));
+const first = (s, m) => [...(s.usage.get(m)?.values() ?? [])][0];
 const quota = { isError: true, content: [{ type: "text", text: "quota exceeded" }] };
 
 describe("pool probe tokens", () => {
@@ -70,8 +73,8 @@ describe("pool selection", () => {
   test("a member at or above skipAbovePct of its quota is skipped", () => {
     const s = st(), p = pool({ usage: { url: "https://x.test/u", keyFile: "/k/{account}", used: "u", limit: "l", skipAbovePct: 90 } });
     const sig = (m) => usageSig(p.usage, m), at = Date.now();
-    s.usage.set("a", { used: 91, limit: 100, at, sig: sig("a") });
-    s.usage.set("b", { used: 89, limit: 100, at, sig: sig("b") });
+    put(s, "a", { used: 91, limit: 100, at, sig: sig("a") });
+    put(s, "b", { used: 89, limit: 100, at, sig: sig("b") });
     assert.equal(memberState(s, "a", "search", Date.now(), p, TTL).why, "low");
     assert.equal(memberState(s, "b", "search", Date.now(), p, TTL), null);
   });
@@ -79,8 +82,8 @@ describe("pool selection", () => {
   test("a member with fewer credits left than minRemaining is skipped", () => {
     const s = st(), p = pool({ usage: { url: "https://x.test/u", keyFile: "/k/{account}", remaining: "r", limit: "l", minRemaining: 10, skipAbovePct: 100 } });
     const sig = (m) => usageSig(p.usage, m), at = Date.now();
-    s.usage.set("a", { used: 995, limit: 1000, at, sig: sig("a") });
-    s.usage.set("b", { used: 989, limit: 1000, at, sig: sig("b") });
+    put(s, "a", { used: 995, limit: 1000, at, sig: sig("a") });
+    put(s, "b", { used: 989, limit: 1000, at, sig: sig("b") });
     assert.equal(memberState(s, "a", "search", Date.now(), p, TTL).why, "low");
     assert.equal(memberState(s, "b", "search", Date.now(), p, TTL), null);
   });
@@ -89,14 +92,14 @@ describe("pool selection", () => {
     const usage = { url: "https://x.test/u", keyFile: "/k/{account}", used: "u", limit: "l", skipAbovePct: 90, ttlMs: 1000 };
     const s = st(), p = pool({ usage }), now = Date.now();
     const snap = (at, sig = usageSig(p.usage, "a")) => ({ used: 99, limit: 100, at, sig });
-    s.usage.set("a", snap(now - 1500));
+    put(s, "a", snap(now - 1500));
     assert.equal(memberState(s, "a", "search", now, p, TTL).why, "low", "within two ttls the reading still counts");
-    s.usage.set("a", snap(now - 2500));
+    put(s, "a", snap(now - 2500));
     assert.equal(memberState(s, "a", "search", now, p, TTL), null, "a lookup outage must not block the member past two ttls");
-    s.usage.set("a", snap(now, "other config"));
+    put(s, "a", snap(now, "other config"));
     assert.equal(memberState(s, "a", "search", now, p, TTL), null, "a snapshot from another lookup config is not this pool's");
     const other = pool({ usage: { ...usage, url: "https://y.test/u" } });
-    s.usage.set("a", snap(now));
+    put(s, "a", snap(now));
     assert.equal(memberState(s, "a", "search", now, other, TTL), null, "two pools sharing a member do not read each other's numbers");
   });
 
@@ -259,7 +262,7 @@ describe("usage lookups go through the SSRF-guarded client", () => {
       const s = st(), direct = mkPool(`http://127.0.0.1:${main.port}/usage`);
       s.pools = new Map([["p", direct]]);
       await fetchUsage(s, direct, "a");
-      assert.deepEqual([s.usage.get("a")?.used, s.usage.get("a")?.limit], [3, 10], "the operator's own loopback URL is allowed");
+      assert.deepEqual([first(s, "a")?.used, first(s, "a")?.limit], [3, 10], "the operator's own loopback URL is allowed");
       assert.deepEqual(seen, ["SECRETKEY"]);
       seen.length = 0;
       const redir = mkPool(`http://127.0.0.1:${main.port}/redir`);
