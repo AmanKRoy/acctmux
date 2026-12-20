@@ -168,4 +168,33 @@ describe("tool list TTL cache (router)", () => {
     assert.ok(!(await r.names()).includes("late"));
     r.stop();
   });
+
+  test("an idle-killed child is never respawned just to refresh", async () => {
+    const f = toolsFile("idle.txt");
+    const r = await startRouter({ idleMs: 250, upstreams: [fake("fk", { toolsTtlMs: 200, env: { FAKE_TOOLS_FILE: f } })] });
+    await r.names();
+    await sleep(900);
+    assert.match(r.log(), /idle-kill fk a/);
+    const spawns = () => (r.log().match(/\bspawn\b/g) ?? []).length;
+    const before = spawns();
+    fs.writeFileSync(f, "late\n");
+    for (let i = 0; i < 4; i++) { assert.ok(!(await r.names()).includes("late")); await sleep(150); }
+    assert.equal(spawns(), before, "listing did not start a process");
+    await r.rpc("tools/call", { name: "echo", arguments: { text: "wake" } });
+    await r.until((n) => n.includes("late"));
+    r.stop();
+  });
+
+  test("a list_changed from another account is ignored", async () => {
+    const f = toolsFile("other.txt");
+    const r = await startRouter({ upstreams: [fake("fk", { toolsTtlMs: 600000, env: { FAKE_TOOLS_FILE: f, FAKE_LIST_CHANGED: "1" } })] });
+    await r.names();
+    fs.writeFileSync(f, "late\n");
+    await r.rpc("tools/call", { name: "notify", arguments: { account: "b" } });
+    await sleep(500);
+    assert.ok(!(await r.names()).includes("late"), "account b is not the refresh account");
+    await r.rpc("tools/call", { name: "notify", arguments: {} });
+    await r.until((n) => n.includes("late"), 3000);
+    r.stop();
+  });
 });

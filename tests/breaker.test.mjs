@@ -68,6 +68,39 @@ describe("Breaker (unit)", () => {
     assert.ok(b.admit("a").ok);
   });
 
+  test("a stale in-flight success cannot close an open or half-open breaker", () => {
+    const { b, clock } = mk(1);
+    b.failure("a", false);
+    b.success("a", false);
+    assert.equal(b.admit("a").ok, false, "still open");
+    clock.t += 1000;
+    assert.ok(b.admit("a").probe);
+    b.success("a", false);
+    assert.equal(b.admit("a").ok, false, "half-open with a probe running: a non-probe success does not close it");
+    b.success("a", true);
+    assert.deepEqual(b.admit("a"), { ok: true, probe: false });
+  });
+
+  test("a straggler failure does not free the probe slot", () => {
+    const { b, clock } = mk(1);
+    b.failure("a", false);
+    clock.t += 1000;
+    assert.ok(b.admit("a").probe);
+    b.failure("a", false, "late");
+    assert.equal(b.admit("a").ok, false, "the probe is still the only call allowed");
+  });
+
+  test("clean entries are dropped and removed accounts pruned", () => {
+    const { b } = mk(3);
+    b.failure("a", false); b.failure("gone", false);
+    b.success("a", false);
+    assert.deepEqual([...b.keys.keys()], ["gone"]);
+    b.prune(["a", "b"]);
+    assert.equal(b.keys.size, 0);
+    assert.ok(b.admit("zz").ok);
+    assert.equal(b.keys.size, 0, "admit does not create entries");
+  });
+
   test("keys are independent", () => {
     const { b } = mk(1);
     b.failure("a", false);
@@ -99,7 +132,7 @@ describe("Breaker (unit)", () => {
     assert.equal(b.admit("a").ok, false, "one failed probe is enough to reopen");
     clock.t += 1000;
     assert.ok(b.admit("a").probe);
-    b.success("a");
+    b.success("a", true);
     for (let i = 0; i < 2; i++) { assert.deepEqual(b.admit("a"), { ok: true, probe: false }); b.failure("a", false); }
     assert.ok(b.admit("a").ok, "the count started again from zero");
   });
@@ -130,7 +163,9 @@ describe("failure classification and wrapper (unit)", () => {
   test("transport errors count, protocol answers and aborts do not", () => {
     assert.ok(isUpstreamFailure(code("REQUEST_TIMEOUT")));
     assert.ok(isUpstreamFailure(code("CONNECTION_CLOSED")));
-    assert.ok(isUpstreamFailure(new Error("EPIPE")));
+    assert.ok(isUpstreamFailure(code("SEND_FAILED")));
+    assert.ok(!isUpstreamFailure(new TypeError("x is not a function")), "router bugs are not upstream failures");
+    assert.ok(!isUpstreamFailure(new Error("EPIPE")), "errors without an SDK transport code are not counted");
     assert.ok(!isUpstreamFailure(code(-32602)), "the upstream answered with a JSON-RPC error: it is alive");
     assert.ok(!isUpstreamFailure(code("NOT_CONNECTED")));
     const ac = new AbortController(); ac.abort();
@@ -267,5 +302,20 @@ describe("circuit breaker (router)", () => {
     assert.notEqual(await r.exited, 0);
     assert.match(r.log(), /failures must be a positive integer/);
     assert.match(r.log(), /unknown key "cooldwn"/);
+  });
+});
+
+describe("pool and breaker", () => {
+  test("a breaker refusal does not burn the quota probe slot of the member", async () => {
+    const { memberState, pickMember } = await import("../lib/pool.mjs");
+    const clock = { t: 10000 };
+    const s = { u: { name: "u", accounts: ["a", "b"], policy: {}, breaker: { failures: 1, cooldownMs: 60000 } }, failures: new Map(), usage: new Map(), cool: new Map([["a", { until: 5000, probing: false }]]) };
+    s.breaker = new Breaker(s.u.breaker, () => clock.t);
+    s.breaker.failure("a", false);
+    const pool = { members: ["a", "b"] };
+    assert.equal(memberState(s, "a", "t", clock.t, pool, 1000)?.why, "breaker");
+    const pick = pickMember(s, pool, "t", ["a", "b"], new Set(), 1000);
+    assert.equal(pick.member, "b");
+    assert.equal(s.cool.get("a").probing, false, "the cooldown probe of a was not claimed");
   });
 });
