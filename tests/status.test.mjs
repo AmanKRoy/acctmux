@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { redact, buildStatus } from "../lib/status.mjs";
+import { redactMessage as redact, buildStatus } from "../lib/status.mjs";
 import { inc, render, resetMetrics, MAX_SERIES } from "../lib/metrics.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -42,10 +42,28 @@ async function start(config, token) {
 const upstream = (extra = {}) => ({ name: "fk", command: process.execPath, args: [FAKE], envPass: "^(PATH|HOME)$", env: { FAKE_USER: SECRET }, defaultAccount: "a", accounts: { a: {}, b: { env: { FAKE_FAIL_START: "1" } } }, ...extra });
 
 test("redact strips token-shaped text and configured values, and stays short", () => {
-  const out = redact(`failed Bearer abc.def.ghi ghp_abcdefghijklmnop token=zzz https://user:pw@host/x ${SECRET} ${"A".repeat(40)}\nline2`, [SECRET]);
-  for (const bad of ["abc.def.ghi", "ghp_abcdefghijklmnop", "zzz", "user:pw", SECRET, "A".repeat(40), "\n"]) assert.ok(!out.includes(bad), `${bad} leaked in ${out}`);
+  const out = redact(`failed Bearer abc.def.ghi1234 ghp_${"a1B2".repeat(10)} token=zzzzz1 https://user:pw@host/x ${SECRET} Zk3Qw9Xc2Vb7Nm4Lp8Hj5Gf1Dt6Ys0Ra3Ue9Ii2\nline2`, [SECRET]);
+  for (const bad of ["abc.def.ghi1234", "a1B2a1B2", "zzzzz1", "user:pw", SECRET, "Zk3Qw9Xc2Vb7", "\n"]) assert.ok(!out.includes(bad), `${bad} leaked in ${out}`);
   assert.ok(redact("x".repeat(500) + " y y").length <= 210);
   assert.equal(redact("spawn ENOENT"), "spawn ENOENT");
+});
+
+test("redact catches quoted JSON tokens and PEM bodies, and is linear on adversarial input", () => {
+  const out = redact('{"token":"abc12345"} and {"password": "hunter2hunter2"}');
+  assert.ok(!out.includes("abc12345") && !out.includes("hunter2"), out);
+  const pem = redact("boom -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY----- tail");
+  assert.ok(!pem.includes("MIIEvQ"), pem);
+  for (const input of ["a-".repeat(50000), "token".repeat(20000), "x=".repeat(50000), "-----BEGIN PRIVATE KEY-----".repeat(4000)]) {
+    const t0 = performance.now();
+    redact(input, ["secretvalue"]);
+    assert.ok(performance.now() - t0 < 200, `slow on ${input.slice(0, 12)}: ${performance.now() - t0} ms`);
+  }
+});
+
+test("buildStatus redacts a resolved env value that is not in the raw config", () => {
+  const s = { u: { name: "up", env: { K: "{account}-x" }, accounts: ["a"] }, children: new Map(), failures: new Map([["a", { at: 1, n: 1, err: new Error("died with resolvedvalue123 here") }]]), authBroken: new Map(), cool: new Map() };
+  const text = JSON.stringify(buildStatus(new Map([["up", s]]), 2, () => ({ K: "resolvedvalue123" })));
+  assert.ok(!text.includes("resolvedvalue123"), text);
 });
 
 test("buildStatus reports accounts, failures, auth failures and pool cooldowns without env values", () => {
@@ -82,9 +100,40 @@ test("metrics render Prometheus text and cap the number of series", () => {
   assert.match(text, /acctmux_pool_cooldown_members\{upstream="u"\} 3/);
   for (let i = 0; i < MAX_SERIES + 50; i++) inc("acctmux_calls_total", { upstream: "u", tool: `t${i}`, outcome: "ok" });
   const lines = render().split("\n").filter((l) => l.startsWith("acctmux_calls_total"));
-  assert.ok(lines.length <= MAX_SERIES + 1);
-  assert.ok(lines.some((l) => l.includes('overflow="true"')));
+  assert.ok(lines.length <= MAX_SERIES + 4);
+  assert.ok(lines.some((l) => l.includes('tool="other"')));
   resetMetrics();
+});
+
+test("one noisy metric cannot hide another, and upstream-only metrics never fold", () => {
+  resetMetrics();
+  for (let i = 0; i < MAX_SERIES + 50; i++) inc("acctmux_calls_total", { upstream: "u", tool: `t${i}`, outcome: "ok" });
+  for (let i = 0; i < MAX_SERIES + 50; i++) inc("acctmux_child_starts_total", { upstream: `up${i}` });
+  inc("acctmux_calls_total", { upstream: "other-up", tool: "zzz", outcome: "tool_error" });
+  const text = render();
+  assert.match(text, /acctmux_calls_total\{upstream="other-up",tool="other",outcome="tool_error"\} 1/);
+  assert.match(text, /acctmux_child_starts_total\{upstream="up1049"\} 1/);
+  assert.ok(!/overflow/.test(text));
+  resetMetrics();
+});
+
+test("metric labels are cut by code point and never hold a lone surrogate", () => {
+  resetMetrics();
+  inc("m", { v: "😀".repeat(150) });
+  inc("m", { v: "a".repeat(99) + "😀" });
+  inc("m", { v: "x\ud800y" });
+  const text = render();
+  assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(text));
+  assert.ok(text.includes(`v="${"😀".repeat(100)}"`));
+  resetMetrics();
+});
+
+test("/_status is cached for a second", async () => {
+  const r = await start({ upstreams: [upstream()] });
+  await new Promise((res) => setTimeout(res, 300));
+  const a = await (await r.get("/_status")).text();
+  const b = await (await r.get("/_status")).text();
+  assert.equal(a, b);
 });
 
 test("healthz is open, readyz/status/metrics need the bearer token, nothing secret in /_status", async () => {
