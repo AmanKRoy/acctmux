@@ -74,7 +74,7 @@ The initializer writes a starter config and a bearer token (file mode `600`), re
 npm install -g @dguido/google-workspace-mcp
 ```
 
-Authenticate the Google account or profiles with the upstream package before calling their tools. For other presets, use `acctmux init --preset notion`, `tavily`, or `github`, then add the account credential files described by the initializer and [preset docs](docs/CONFIG.md#presets).
+Authenticate the Google account or profiles with the upstream package before calling their tools. The other presets have no built-in accounts, so `init` needs `--accounts`, for example `acctmux init --preset notion --accounts work,personal` (also `tavily` or `github`; without it `init` exits with an error). Then add the account credential files described by the initializer and [preset docs](docs/CONFIG.md#presets).
 
 ### Connect Claude Code
 
@@ -107,12 +107,12 @@ For upstreams where silently choosing a default account would be risky, set `req
 | **Multiple upstream servers** | Combine different MCP servers behind one endpoint. Conflicting tool names are prefixed with the upstream name. |
 | **Per-account tool policy** | Allow or deny tools for an account, such as letting a mailbox read but not send or delete. |
 | **Account pools** | Route interchangeable API keys using round-robin, sticky, or usage-aware selection. |
-| **Quota failover** | Move to another pool member on configured quota errors, with an explicit tool retry allowlist and cooldowns. |
+| **Quota failover** | Move to another pool member on configured quota errors, with an explicit tool retry allowlist and cooldowns. Usage-aware pools look up quota through an SSRF-guarded client (redirects re-checked, key headers dropped across origins, 1 MiB and 5 s caps). |
 | **Prompts and resources** | Forward upstream prompts and resources; resource URIs are namespaced by upstream and account. |
 | **Credential discovery and templating** | Configure accounts as lists, maps, or directory scans; substitute `{account}` in arguments and environment values. |
-| **Safer local transport** | Loopback binding, optional bearer authentication, Unix sockets, Origin/Host checks, and request-body limits. |
+| **Safer local transport** | Loopback binding, optional bearer authentication, Unix sockets, Origin/Host checks, and request-body limits. Token files must be private regular files, and a config that would leave the endpoint open by accident (an empty `auth`) is refused. |
 | **Fast failure and recovery** | Optional warm-up calls, clearer login-expiry errors, and exponential backoff for unavailable upstreams. |
-| **Secret redaction** | Tokens, keys and credentials are scrubbed from logs and stderr, and optionally from tool results; it fails closed. |
+| **Secret redaction** | Tokens, keys and credentials, plus the exact secrets the router knows, are scrubbed from logs, stderr and `/_status`, and optionally from tool results; it fails closed. |
 | **Scoped clients** | Give each agent its own token and `/mcp/<slug>` endpoint limited to chosen upstreams, accounts and tools. |
 | **Risk gating, audit and rate limits** | Make destructive tools name their account, log every call with hashed arguments, and cap calls per account or tool. |
 | **Tool overrides and search mode** | Rename, re-describe or hide tools, or collapse a large tool list into search, describe and call tools. |
@@ -179,8 +179,8 @@ Use credential files or your own secret-injection mechanism for real tokens; do 
 | Need | Start here |
 |---|---|
 | Google Workspace profiles | `acctmux init --preset google-workspace` · [Google example](config.google.example.json) |
-| Notion workspaces | `acctmux init --preset notion` · [minimal example](config.example.json) |
-| GitHub accounts | `acctmux init --preset github` · [policy example](config.github.example.json) |
+| Notion workspaces | `acctmux init --preset notion --accounts work,personal` · [minimal example](config.example.json) |
+| GitHub accounts | `acctmux init --preset github --accounts work,personal` · [policy example](config.github.example.json) |
 | Several different upstreams | [Multi-upstream example](config.multi.example.json) |
 | Interchangeable API keys and quota failover | [Pool example](config.pool.example.json) |
 
@@ -261,13 +261,13 @@ The first two have dedicated benchmark/interop evidence; the final three are the
 > [!WARNING]
 > **Treat acctmux as a local trust boundary.** Any process that can authenticate to the endpoint can invoke the tools and accounts configured there, including destructive tools. Use bearer authentication and restrictive local permissions; never expose the endpoint to a network without a deliberate authentication and access-control design.
 
-- `acctmux init` creates a bearer token by default. The token file is mode `600`; group/world-readable token files are refused.
+- `acctmux init` creates a bearer token by default. The token file is mode `600`; group/world-readable token files, and token files that are not regular files owned by you, are refused.
 - Requests without a valid token are rejected before the body is read. Token comparison uses constant time.
 - TCP binds to loopback only (`::1` by default, or `127.0.0.1` when configured). An optional Unix socket can be used instead or as well; its directory and socket permissions matter.
 - Requests with an `Origin` header, a non-loopback `Host`, or a content type other than `application/json` are rejected.
 - Request bodies are capped at 32 MiB by default.
 - Child processes receive an allowlisted environment, with configured account and service variables added.
-- The router does not read upstream credential stores. It does read its own bearer-token file and, for usage-aware pools, configured key files used only for the configured usage URL.
+- The router does not read upstream credential stores. It does read its own bearer-token file and, for usage-aware pools, configured key files used only for the configured usage URL (fetched through the SSRF guard).
 - Per-account `allow`/`deny` policy is a useful guardrail, not a replacement for upstream credentials, least privilege, or client-side review.
 
 Generate a token manually if needed:
