@@ -282,6 +282,28 @@ Send `SIGHUP` to the router (`kill -HUP <pid>`, or `systemctl --user kill -s HUP
 - If a changed upstream's tool list may differ, it is re-read through the new child in the background. The old list stays until the new one loads, so a failing upstream is never removed from `tools/list`. Clients that listen get `tools/list_changed` when the exposed tools or account choices change.
 - Restart required: `port`, `host`, `tcp`, `socket`, `sdkRoot`, `auth` (and the token), `idleMs`, `maxBody`, `connectTimeoutMs`, `loadWaitMs`, `failTtlMs`, `accountPollMs`. If one of these differs in the file, the reload logs `restart required for ...` and the running values stay; the upstream changes in the same file still apply.
 
+## Circuit breaker
+
+Per upstream, opt-in: `"breaker": true` (defaults) or `"breaker": {"failures": 5, "cooldownMs": 30000}`. Absent or `false` means off.
+
+The breaker is kept per (upstream, account) and counts consecutive failures. After `failures` in a row it opens: calls to that account fail at once with a clear error and the upstream is not touched. After `cooldownMs` it is half-open and lets exactly one call (the probe) through; a successful probe closes it, a failure opens it for another cooldown. A success of a call that was already running when the breaker opened does not close it. Any answer while closed resets the count.
+
+- Counted: a call that failed with a transport error: it timed out (`callTimeoutMs`), or the child crashed, closed its pipe or could not be written to. A slow tool that hits `callTimeoutMs` therefore counts like any timeout; one success in between resets the run. Router bugs and other errors without a transport code are never counted.
+- Not counted: errors the router makes itself (policy denials, unknown tool or account, validation), quota errors (the pool cooldown handles those), login problems (`authRequired`), error answers the upstream gives (it is alive: `isError` results and JSON-RPC errors never trip the breaker, by design), calls the caller aborted, and start failures (the `failTtlMs` back-off already covers a child that cannot start, so it is not penalised twice).
+- Pools: a member whose breaker is open is skipped like a cooling member. When it is half-open the probe is taken by whichever call reaches it first; other calls skip it until the probe ends. This is separate from the pool's quota cooldown.
+
+## Tool list refresh
+
+`"toolsTtlMs": 600000` on an upstream makes the router re-read its tool list (and prompt list) after that many milliseconds. Absent means the lists are read once, as before.
+
+The first `tools/list`, prompt or tool call after the TTL starts a refresh in the background. Callers never wait for it and are served the old list meanwhile.
+
+- The refresh goes only through the account the first load used, and only while that account's child is already running. It never starts a process (so `idleMs` still frees idle children) and never records a start failure. With no running child the list stays stale until the next call finds one.
+- A failed refresh keeps the old list and backs off (one TTL, then two, four, ...). One log line says when the list is more than ten TTLs old.
+- If that account's child sends `notifications/tools/list_changed` (or `prompts/list_changed`) the list is refreshed after a short pause, at most once per `max(1 s, toolsTtlMs / 10)`. Notifications from other accounts are ignored.
+- When the tool list changed (a different order or key order is not a change), clients that listen get `tools/list_changed`, and the warning about policy entries naming unknown tools is repeated.
+- The refreshed list goes through the same cleaning as the first load (duplicate and unusable tools are dropped), and a tool with an argument named like the selector keeps the old list. A changed prompt list is served from the next `prompts/list`; there is no change notification for prompts.
+
 ## Tests
 `npm install && npm test` runs `node --test tests/` against a fake stdio upstream; no Google account is needed.
 Set `TEST_SDK_ROOT` to a directory holding `node_modules/@modelcontextprotocol/server` (plus `client` and `node`; defaults to the repo itself). Tests run with a throwaway `HOME`.

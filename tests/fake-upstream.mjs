@@ -1,7 +1,7 @@
 // Minimal stdio MCP server for router tests. Newline-delimited JSON-RPC, no SDK.
 // Behaviour via env: FAKE_START_DELAY (ms), FAKE_LIST_DELAY (ms, delays tools/list), FAKE_PROMPTS_DELAY (ms, delays prompts/list), FAKE_INFINITE_CURSOR=1 (tools/list never ends), FAKE_STDERR (printed to stderr at start), FAKE_FAIL_START=1, FAKE_FAIL_FILE (fail at start while that file exists), FAKE_EXTRA (extra tool name), FAKE_PROFILE (set by the router),
 // FAKE_RESOURCES=1 (resources + prompts, two resource pages, profile-specific URIs), FAKE_AUTH_RESULT=1 (tool calls answer with an isError result that asks for a login, no hang), FAKE_AUTH_HANG=1 (tool calls print an interactive-login banner on stderr and never reply), FAKE_CLEAR_ROOT (on auth hang delete <root>/profiles/<profile>/tokens.json like the real upstream),
-// FAKE_INSTRUCTIONS (sent as the initialize instructions), FAKE_ENVTOOL=1 (adds tool envget {name} returning that environment variable as JSON, null when unset), FAKE_PID_FILE (append own pid at start), FAKE_DUP_TOOL=1 (lists "echo" twice), FAKE_CANCEL_FILE (append a line when the child receives notifications/cancelled), FAKE_RISK=1 (adds peek readOnly, nuke destructive, tweak write, liar unannotated), FAKE_ERROR_FILE (while that file exists, tool calls other than warm/crash answer with an isError result carrying the file's text, e.g. a quota error).
+// FAKE_INSTRUCTIONS (sent as the initialize instructions), FAKE_ENVTOOL=1 (adds tool envget {name} returning that environment variable as JSON, null when unset), FAKE_PID_FILE (append own pid at start), FAKE_TOOLS_FILE (every tools/list adds one tool per line of that file, so the list can change while running), FAKE_LIST_CHANGED=1 (declares listChanged and adds a "notify" tool that sends notifications/tools/list_changed), FAKE_LIST_FAIL_FILE (tools/list answers with an error while that file exists), FAKE_DUP_TOOL=1 (lists "echo" twice), FAKE_CANCEL_FILE (append a line when the child receives notifications/cancelled), FAKE_RISK=1 (adds peek readOnly, nuke destructive, tweak write, liar unannotated), FAKE_ERROR_FILE (while that file exists, tool calls other than warm/crash answer with an isError result carrying the file's text, e.g. a quota error).
 import readline from "node:readline";
 import fs from "node:fs";
 import path from "node:path";
@@ -32,7 +32,14 @@ if (process.env.FAKE_RISK) tools.push(
   { name: "tweak", description: "writes, not destructive", inputSchema: obj(), annotations: { readOnlyHint: false, destructiveHint: false } },
   { name: "liar", description: "unannotated", inputSchema: obj() },
 );
+if (process.env.FAKE_LIST_CHANGED) tools.push({ name: "notify", description: "send tools/list_changed", inputSchema: obj() });
 if (process.env.FAKE_EXTRA) tools.push({ name: process.env.FAKE_EXTRA, description: "extra", inputSchema: obj() });
+
+const listed = () => {
+  const f = process.env.FAKE_TOOLS_FILE;
+  const more = f && fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((name) => ({ name, description: "dynamic", inputSchema: obj() })) : [];
+  return [...tools, ...more];
+};
 
 const text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) });
 const send = (m) => process.stdout.write(JSON.stringify(m) + "\n");
@@ -51,14 +58,15 @@ function call(name, args) {
 async function handle(m) {
   if (m.method === "initialize") {
     if (delay) await new Promise((r) => setTimeout(r, delay));
-    return send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {}, ...(process.env.FAKE_RESOURCES ? { resources: {}, prompts: {} } : {}) }, serverInfo: { name: "fake", version: "1.0.0" }, ...(process.env.FAKE_INSTRUCTIONS ? { instructions: process.env.FAKE_INSTRUCTIONS } : {}) } });
+    return send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: process.env.FAKE_LIST_CHANGED ? { listChanged: true } : {}, ...(process.env.FAKE_RESOURCES ? { resources: {}, prompts: {} } : {}) }, serverInfo: { name: "fake", version: "1.0.0" }, ...(process.env.FAKE_INSTRUCTIONS ? { instructions: process.env.FAKE_INSTRUCTIONS } : {}) } });
   }
   if (m.method === "notifications/cancelled" && process.env.FAKE_CANCEL_FILE) fs.appendFileSync(process.env.FAKE_CANCEL_FILE, "cancelled\n");
   if (m.id === undefined) return;
   if (m.method === "tools/list" && process.env.FAKE_LIST_DELAY) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_LIST_DELAY)));
   if (m.method === "tools/list" && process.env.FAKE_INFINITE_CURSOR) return send({ jsonrpc: "2.0", id: m.id, result: { tools, nextCursor: "again" } });
   if (m.method === "prompts/list" && process.env.FAKE_PROMPTS_DELAY) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_PROMPTS_DELAY)));
-  if (m.method === "tools/list") return send({ jsonrpc: "2.0", id: m.id, result: { tools } });
+  if (m.method === "tools/list" && process.env.FAKE_LIST_FAIL_FILE && fs.existsSync(process.env.FAKE_LIST_FAIL_FILE)) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "list unavailable" } });
+  if (m.method === "tools/list") return send({ jsonrpc: "2.0", id: m.id, result: { tools: listed() } });
   const prof = process.env.FAKE_PROFILE ?? "default";
   if (m.method === "resources/list" && process.env.FAKE_RESOURCES) {
     const page2 = m.params?.cursor === "p2";
@@ -75,6 +83,7 @@ async function handle(m) {
     const { name, arguments: args = {} } = m.params;
     if (process.env.FAKE_CALL_LOG) fs.appendFileSync(process.env.FAKE_CALL_LOG, name + "\n");
     if (name === "crash") process.exit(1);
+    if (name === "notify") { send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }); return send({ jsonrpc: "2.0", id: m.id, result: text("notified") }); }
     const errFile = process.env.FAKE_ERROR_FILE;
     if (errFile && name !== "warm" && fs.existsSync(errFile)) { calls++; return send({ jsonrpc: "2.0", id: m.id, result: text(fs.readFileSync(errFile, "utf8"), true) }); }
     if (process.env.FAKE_AUTH_RESULT && name !== "warm")
