@@ -61,15 +61,15 @@ test("redact catches quoted JSON tokens and PEM bodies, and is linear on adversa
 });
 
 test("buildStatus redacts a resolved env value that is not in the raw config", () => {
-  const s = { u: { name: "up", env: { K: "{account}-x" }, accounts: ["a"] }, children: new Map(), failures: new Map([["a", { at: 1, n: 1, err: new Error("died with resolvedvalue123 here") }]]), authBroken: new Map(), cool: new Map() };
-  const text = JSON.stringify(buildStatus(new Map([["up", s]]), 2, () => ({ K: "resolvedvalue123" })));
+  const s = { u: { name: "up", env: { API_KEY: "{account}-x" }, accounts: ["a"] }, children: new Map(), failures: new Map([["a", { at: 1, n: 1, err: new Error("died with resolvedvalue123 here") }]]), authBroken: new Map(), cool: new Map() };
+  const text = JSON.stringify(buildStatus(new Map([["up", s]]), 2, () => ({ API_KEY: "resolvedvalue123" })));
   assert.ok(!text.includes("resolvedvalue123"), text);
 });
 
 test("buildStatus reports accounts, failures, auth failures and pool cooldowns without env values", () => {
   const now = Date.now();
   const s = {
-    u: { name: "up", env: { K: SECRET }, accounts: { a: { env: {} }, b: { env: { T: "other-secret-value" } } }, command: "cmd-should-not-appear", args: ["--arg-should-not-appear"] },
+    u: { name: "up", env: { API_KEY: SECRET }, accounts: { a: { env: {} }, b: { env: { AUTH_T: "other-secret-value" } } }, command: "cmd-should-not-appear", args: ["--arg-should-not-appear"] },
     children: new Map([["a", {}]]),
     failures: new Map([["b", { at: now, n: 2, err: new Error(`bad start ${SECRET}`) }]]),
     authBroken: new Map([["a", "login needed"]]),
