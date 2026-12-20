@@ -1,6 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -61,4 +61,35 @@ test("doctor reports an account whose upstream asks for an interactive login as 
   const r = doctor({ upstreams: [up({ accounts: ["a"], env: { FAKE_STDERR: "Please authorize this app" }, authRequired: { match: "authorize", message: "login needed for {account}" } })] });
   assert.equal(r.code, 1, r.out + r.err);
   assert.match(r.out, /FAIL fk\/a: .*(login needed for a|Connection closed)/);
+});
+
+test("doctor does not run the warmup tool call", () => {
+  const log = path.join(TMP, "calls");
+  const r = doctor({ upstreams: [up({ accounts: ["a"], warmup: { tool: "warm" }, env: { FAKE_CALL_LOG: log } })] });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.ok(!fs.existsSync(log) || !/warm/.test(fs.readFileSync(log, "utf8")));
+});
+
+test("doctor ignores an invalid ACCTMUX_DOCTOR_TIMEOUT_MS with a warning", () => {
+  const r = doctor({ upstreams: [up({ accounts: ["a"] })] }, { ACCTMUX_DOCTOR_TIMEOUT_MS: "-5" });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.err, /ACCTMUX_DOCTOR_TIMEOUT_MS.*positive integer/);
+});
+
+test("SIGINT stops doctor and every child it started", async () => {
+  const pids = path.join(TMP, "pids-int");
+  const file = path.join(TMP, "cfg-int.json");
+  fs.writeFileSync(file, JSON.stringify({ upstreams: [up({ env: { FAKE_START_DELAY: "60000", FAKE_PID_FILE: pids } })] }), { mode: 0o600 });
+  const p = spawn(process.execPath, [ROUTER, "doctor"], { env: { PATH: process.env.PATH, HOME: TMP, ACCTMUX_CONFIG: file }, stdio: "ignore" });
+  const closed = new Promise((res) => p.on("close", (code) => res(code)));
+  try {
+    for (const t0 = Date.now(); !(fs.existsSync(pids) && fs.readFileSync(pids, "utf8").trim().split("\n").length >= 2); await new Promise((r) => setTimeout(r, 50))) if (Date.now() - t0 > 10000) throw new Error("children did not start");
+    p.kill("SIGINT");
+    assert.equal(await closed, 130);
+    await new Promise((r) => setTimeout(r, 200));
+    for (const pid of fs.readFileSync(pids, "utf8").trim().split("\n").map(Number)) assert.equal(alive(pid), false, `child ${pid} survived`);
+  } finally {
+    p.kill("SIGKILL");
+    if (fs.existsSync(pids)) for (const pid of fs.readFileSync(pids, "utf8").trim().split("\n").map(Number)) try { process.kill(pid, "SIGKILL"); } catch {}
+  }
 });

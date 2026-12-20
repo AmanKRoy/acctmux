@@ -73,6 +73,7 @@ async function handle(m) {
     return send({ jsonrpc: "2.0", id: m.id, result: { messages: [{ role: "user", content: { type: "text", text: `hi ${m.params.arguments?.who ?? "you"} from ${prof}` } }] } });
   if (m.method === "tools/call") {
     const { name, arguments: args = {} } = m.params;
+    if (process.env.FAKE_CALL_LOG) fs.appendFileSync(process.env.FAKE_CALL_LOG, name + "\n");
     if (name === "crash") process.exit(1);
     const errFile = process.env.FAKE_ERROR_FILE;
     if (errFile && name !== "warm" && fs.existsSync(errFile)) { calls++; return send({ jsonrpc: "2.0", id: m.id, result: text(fs.readFileSync(errFile, "utf8"), true) }); }
