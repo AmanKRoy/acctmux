@@ -5,9 +5,14 @@
 import readline from "node:readline";
 import fs from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
 
 if (process.env.FAKE_PID_FILE) fs.appendFileSync(process.env.FAKE_PID_FILE, process.pid + "\n");
 if (process.env.FAKE_STDERR) process.stderr.write(process.env.FAKE_STDERR + "\n");
+// FAKE_STUBBORN=<file>: leave a descendant in this process group that ignores SIGTERM (its pid is appended to the file).
+if (process.env.FAKE_STUBBORN) fs.appendFileSync(process.env.FAKE_STUBBORN, spawn("/bin/sh", ["-c", 'trap "" TERM; exec sleep 300'], { stdio: "ignore" }).pid + "\n");
+// FAKE_FAIL_AFTER=<ms>: exit 1 after that long (a start that fails slowly).
+if (process.env.FAKE_FAIL_AFTER) setTimeout(() => process.exit(1), Number(process.env.FAKE_FAIL_AFTER));
 if (process.env.FAKE_FAIL_START || (process.env.FAKE_FAIL_FILE && fs.existsSync(process.env.FAKE_FAIL_FILE))) { process.stderr.write("fake: cannot start, bad config\n"); process.exit(1); }
 
 const delay = Number(process.env.FAKE_START_DELAY || 0);

@@ -150,7 +150,8 @@ async function startRouter(config, extra = {}, { link = false } = {}) {
   const write = (c) => { fs.writeFileSync(file, typeof c === "string" ? c : JSON.stringify({ port, sdkRoot: SDK_ROOT, ...c })); fs.chmodSync(file, 0o600); };
   write(config);
   let conf = file;
-  if (link) { const d = path.join(TMP, `link-${port}`); fs.mkdirSync(d); conf = path.join(d, "config.json"); fs.symlinkSync(file, conf); }
+  if (link === "same") { conf = path.join(TMP, `same-${port}.json`); fs.symlinkSync(file, conf); } // link and target share a directory
+  else if (link) { const d = path.join(TMP, `link-${port}`); fs.mkdirSync(d); conf = path.join(d, "config.json"); fs.symlinkSync(file, conf); }
   const proc = spawn(process.execPath, [ROUTER], { env: { PATH: process.env.PATH, ACCTMUX_EXIT_WITH_PARENT: "1", HOME: TMP, ACCTMUX_CONFIG: conf, ...extra }, stdio: ["ignore", "ignore", "pipe"] });
   let log = "";
   proc.stderr.on("data", (d) => { log += d; });
@@ -171,7 +172,7 @@ async function startRouter(config, extra = {}, { link = false } = {}) {
     proc.kill("SIGHUP");
     await until(() => count(new RegExp(`reload \\(${reason}\\) (applied|rejected|failed)`, "g")) > n, "reload outcome");
   };
-  return { port, proc, rpc, who, write, file, reload, log: () => log, count, tools: async () => (await rpc("tools/list")).result.tools.map((t) => t.name) };
+  return { port, proc, rpc, who, write, file, conf, reload, log: () => log, count, tools: async () => (await rpc("tools/list")).result.tools.map((t) => t.name) };
 }
 
 test("SIGHUP keeps unchanged children, replaces changed ones, adds an account, and survives a bad config", async () => {
@@ -311,6 +312,20 @@ test("a symlinked config is watched, including editor-style replacement of the t
   fs.renameSync(tmp, r.file);
   await until(() => r.count(/reload \(file change\) applied/g) >= 1, "watch reload through symlink");
   assert.equal((await r.who("one__whoami", { account: "a" })).user, "l2");
+});
+
+test("a symlinked config whose target is in the same directory notices the link being replaced", async () => {
+  const mk = (u) => fake("one", { env: { FAKE_USER: u }, accounts: ["a"] });
+  const conf = (u) => cfgOf([mk(u)], { reload: { watch: true, debounceMs: 50 } });
+  const r = await startRouter(conf("s1"), {}, { link: "same" });
+  assert.equal((await r.who("one__whoami", { account: "a" })).user, "s1");
+  const next = path.join(TMP, `next-${r.port}.json`);
+  fs.writeFileSync(next, JSON.stringify({ port: r.port, sdkRoot: SDK_ROOT, ...conf("s2") }), { mode: 0o600 });
+  const tmpLink = `${r.conf}.new`;
+  fs.symlinkSync(next, tmpLink);
+  fs.renameSync(tmpLink, r.conf); // atomic retarget of the link itself; no file named like the old target changes
+  await until(() => r.count(/reload \(file change\) applied/g) >= 1, "watch reload after the link was replaced");
+  assert.equal((await r.who("one__whoami", { account: "a" })).user, "s2");
 });
 
 test("a reload that only changes a tool description or a risk gate still notifies listening clients", async () => {
