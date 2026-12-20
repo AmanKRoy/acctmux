@@ -71,7 +71,7 @@ async function startRouter(config, { expectReady = true, token, headers = {}, en
 
 after(() => { for (const p of running) p.kill("SIGKILL"); fs.rmSync(TMP, { recursive: true, force: true }); });
 
-import { visibleTools, validateToolOverrides } from "../lib/overrides.mjs";
+import { visibleTools, validateToolOverrides, overrideWarnings } from "../lib/overrides.mjs";
 
 const textOf = (r) => r.result.content[0].text;
 const names = async (r) => (await r.tools()).map((t) => t.name).sort();
@@ -91,8 +91,30 @@ describe("validateToolOverrides", () => {
     assert.match(run({ a: { nmae: "x" } })[0], /did you mean "name"/);
     assert.match(run({ a: { name: "z" }, b: { name: "z" } })[0], /already the new name/);
   });
+  test("search mode's meta tool names are reserved", () => {
+    for (const n of ["search_tools", "describe_tool", "call_tool"]) assert.match(run({ a: { name: n } })[0], /reserved for search mode/);
+  });
   test("a disabled tool's rename does not count as a duplicate", () => {
     assert.deepEqual(run({ a: { name: "z", enabled: false }, b: { name: "z" } }), []);
+  });
+});
+
+describe("overrideWarnings", () => {
+  const real = new Set(["a", "b"]);
+  const pool = new Map([["p", { name: "p", tools: new Set(["x"]) }]]);
+  test("override key that names no tool", () => {
+    const w = overrideWarnings({ name: "u", toolOverrides: { a: { enabled: false }, typo: { enabled: false } }, policy: {} }, new Map(), real);
+    assert.equal(w.length, 1);
+    assert.match(w[0], /unknown tool "typo"/);
+  });
+  test("policy and pool entries naming a rename target", () => {
+    const u = { name: "u", toolOverrides: { a: { name: "x" } }, policy: { "*": { deny: ["x", "b"] } } };
+    const w = overrideWarnings(u, pool, real);
+    assert.equal(w.length, 2);
+    assert.ok(w.every((m) => /uses renamed name "x"; use the original name "a"/.test(m)));
+  });
+  test("no warnings for a clean config", () => {
+    assert.deepEqual(overrideWarnings({ name: "u", toolOverrides: { a: { name: "x" } }, policy: { "*": { deny: ["a"] } } }, new Map(), real), []);
   });
 });
 
@@ -176,6 +198,19 @@ describe("tool overrides in the router", () => {
     assert.equal(textOf(await r.call("shout", { text: "w" })), "w");
     assert.equal((await r.call("a__echo", { text: "x" })).result.isError, true);
     assert.equal(textOf(await r.call("echo", { text: "e" })), "e");
+  });
+
+  test("load warns about a typo'd override key and about policy using the new name", async () => {
+    const r = await startRouter({ upstreams: [fake("u", { toolOverrides: { ech0: { enabled: false }, echo: { name: "say" } }, policy: { "*": { deny: ["say"] } } })] });
+    await r.tools();
+    assert.match(r.log(), /toolOverrides of upstream u names unknown tool "ech0"/);
+    assert.match(r.log(), /uses renamed name "say"; use the original name "echo"/);
+  });
+
+  test("config refuses a meta tool name as rename target", async () => {
+    const r = await startRouter({ upstreams: [fake("u", { toolOverrides: { echo: { name: "call_tool" } } })] }, { expectReady: false });
+    assert.notEqual(await r.exited, 0);
+    assert.match(r.log(), /reserved for search mode/);
   });
 
   test("renamed tool works with an explicit account", async () => {

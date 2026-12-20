@@ -71,7 +71,7 @@ async function startRouter(config, { expectReady = true, token, headers = {}, en
 
 after(() => { for (const p of running) p.kill("SIGKILL"); fs.rmSync(TMP, { recursive: true, force: true }); });
 
-import { rank, tokens, oneLine } from "../lib/search.mjs";
+import { rank, tokens, oneLine, MAX_QUERY_TOKENS } from "../lib/search.mjs";
 
 const textOf = (r) => r.result.content[0].text;
 const E = (name, description, params = [], upstream = "u") => ({ name, description, params, upstream });
@@ -94,6 +94,14 @@ describe("search ranking", () => {
     const es = [E("a", "x", ["calendar_id"]), E("b", "y", [], "drive")];
     assert.deepEqual(rank(es, "calendar").map((e) => e.name), ["a"]);
     assert.deepEqual(rank(es, "drive").map((e) => e.name), ["b"]);
+  });
+  test("query is capped: at most 16 distinct words and 256 characters count", () => {
+    const es = [E("zeta", "x")];
+    const words = Array.from({ length: MAX_QUERY_TOKENS }, (_, i) => `w${i}`).join(" ");
+    assert.equal(rank(es, `${words} zeta`).length, 0, "the 17th word is ignored");
+    assert.equal(rank(es, `zeta ${words}`).length, 1);
+    assert.equal(rank(es, `${"a".repeat(256)} zeta`).length, 0, "text past 256 characters is ignored");
+    assert.equal(rank(es, "x".repeat(1e6)).length, 0);
   });
   test("oneLine keeps the first line and truncates", () => {
     assert.equal(oneLine("first\nsecond"), "first");
@@ -180,6 +188,16 @@ describe("search mode in the router", () => {
     assert.match(hit, /^a__echo:/m);
     assert.match(hit, /^b__echo:/m);
     assert.equal(textOf(await r.call("call_tool", { name: "b__echo", arguments: { text: "z" } })), "z");
+  });
+
+  test("the index follows a late upstream that adds a clash prefix", async () => {
+    const r = await startRouter({ searchMode: true, loadWaitMs: 200, upstreams: [fake("one"), fake("two", { accounts: ["x"], defaultAccount: "x", env: { FAKE_START_DELAY: "1500" } })] });
+    assert.match(textOf(await r.call("search_tools", { query: "whoami" })), /^whoami:/m, "unique while two is loading");
+    await new Promise((res) => setTimeout(res, 2500));
+    const hit = textOf(await r.call("search_tools", { query: "whoami" }));
+    assert.match(hit, /^one__whoami:/m);
+    assert.match(hit, /^two__whoami:/m);
+    assert.doesNotMatch(hit, /^whoami:/m);
   });
 
   test("searchMode must be a boolean", async () => {
