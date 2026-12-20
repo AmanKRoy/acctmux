@@ -90,6 +90,6 @@ test("SIGINT stops doctor and every child it started", async () => {
     for (const pid of fs.readFileSync(pids, "utf8").trim().split("\n").map(Number)) assert.equal(alive(pid), false, `child ${pid} survived`);
   } finally {
     p.kill("SIGKILL");
-    if (fs.existsSync(pids)) for (const pid of fs.readFileSync(pids, "utf8").trim().split("\n").map(Number)) try { process.kill(pid, "SIGKILL"); } catch {}
+    if (fs.existsSync(pids)) for (const pid of fs.readFileSync(pids, "utf8").trim().split("\n").map(Number)) try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
   }
 });
