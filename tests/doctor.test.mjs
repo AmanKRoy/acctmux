@@ -93,3 +93,28 @@ test("SIGINT stops doctor and every child it started", async () => {
     if (fs.existsSync(pids)) for (const pid of fs.readFileSync(pids, "utf8").trim().split("\n").map(Number)) try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
   }
 });
+
+test("doctor fails an upstream whose tools/list never ends instead of reporting a truncated count", () => {
+  const r = doctor({ upstreams: [up({ accounts: ["a"], env: { FAKE_INFINITE_CURSOR: "1" } })] });
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.out, /FAIL fk\/a: .*more than 100 pages/);
+});
+
+test("doctor still SIGKILLs the process group when the child died before the check ended", () => {
+  const dir = fs.mkdtempSync(path.join(TMP, "grp-"));
+  const gpid = path.join(dir, "grandchild.pid");
+  // Answers initialize, leaves a SIGTERM-proof grandchild in its group, then dies on the first tools/list.
+  const script = path.join(dir, "up.mjs");
+  fs.writeFileSync(script, `import { spawn } from "node:child_process"; import fs from "node:fs"; import readline from "node:readline";
+    readline.createInterface({ input: process.stdin }).on("line", (l) => { const m = JSON.parse(l);
+      if (m.method === "initialize") return console.log(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "x", version: "1" } } }));
+      if (m.method === "tools/list") { const c = spawn("sh", ["-c", "trap '' TERM; exec sleep 300"], { stdio: "ignore" }); fs.writeFileSync(${JSON.stringify(gpid)}, String(c.pid)); setTimeout(() => process.exit(1), 100); } });`);
+  try {
+    const r = doctor({ upstreams: [up({ accounts: ["a"], command: process.execPath, args: [script] })] });
+    assert.equal(r.code, 1, r.out + r.err);
+    const pid = Number(fs.readFileSync(gpid, "utf8"));
+    assert.equal(alive(pid), false, `grandchild ${pid} outlived doctor`);
+  } finally {
+    if (fs.existsSync(gpid)) try { process.kill(Number(fs.readFileSync(gpid, "utf8")), "SIGKILL"); } catch { /* gone */ }
+  }
+});

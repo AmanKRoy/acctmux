@@ -117,6 +117,26 @@ describe("redact()", () => {
     assert.equal(r.content[1].data, "QUJD" + "A".repeat(50));
     assert.equal(r.structuredContent.n, 3);
   });
+  test("a lookalike content block inside structuredContent is data, not framing", () => {
+    const r = redactResult({ content: [], structuredContent: { type: "image", data: GH, mimeType: GH, nested: { type: "text", mimeType: GH } } });
+    assert.ok(!JSON.stringify(r).includes(GH), JSON.stringify(r));
+  });
+  test("prompt message content blocks keep their framing", () => {
+    const r = redactResult({ messages: [{ role: "user", content: { type: "image", data: "QUJD" + "A".repeat(50), mimeType: "image/png" } }] });
+    assert.equal(r.messages[0].content.data, "QUJD" + "A".repeat(50));
+  });
+  test("long quoted and bare values are redacted past 500 chars", () => {
+    const tail = "Zq9".repeat(10);
+    const long = "ab ".repeat(250);
+    assert.ok(!redact(`password="${long}${tail}"`).includes(tail));
+    assert.ok(!redact(`password=${"x1".repeat(300)}${tail}`).includes(tail));
+  });
+  test("a value that merely starts with a redaction marker is still redacted", () => {
+    assert.ok(!redact('password="[REDACTED:secret]myRealSecret"').includes("myRealSecret"));
+    assert.ok(!redact("password=[REDACTED:secret]myRealSecret").includes("myRealSecret"));
+    assert.equal(redact('password="[REDACTED:secret]"'), 'password="[REDACTED:secret]"');
+    assert.equal(redact("token=[REDACTED:secret]"), "token=[REDACTED:secret]");
+  });
   test("redactResult fails closed on absurd depth", () => {
     let deep = { s: GH };
     for (let i = 0; i < 100; i++) deep = { d: deep };

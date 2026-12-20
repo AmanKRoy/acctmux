@@ -328,3 +328,48 @@ test("bad port is refused, relative XDG_CONFIG_HOME is ignored, claude-code path
     assert.ok(e.args.some((a) => /^mcp-remote@\d+\.\d+\.\d+$/.test(a)));
   } finally { s.clean(); }
 });
+
+test("${VAR} in auth.tokenFile and auth.token is expanded like the router does", () => {
+  const s = sandbox({ auth: false });
+  try {
+    fs.writeFileSync(path.join(s.home, ".config", "acctmux", "tok2"), TOKEN + "\n", { mode: 0o600 });
+    const cfgFile = path.join(s.home, ".config", "acctmux", "config.json");
+    fs.writeFileSync(cfgFile, JSON.stringify({ port: 19000, auth: { tokenFile: "${TOKDIR}/tok2" } }));
+    s.ctx.env = { TOKDIR: path.join(s.home, ".config", "acctmux") };
+    assert.equal(s.run("cursor").code, 0);
+    assert.equal(JSON.parse(fs.readFileSync(cursorFile(s.home), "utf8")).mcpServers.acctmux.headers.Authorization, `Bearer ${TOKEN}`);
+    fs.writeFileSync(cfgFile, JSON.stringify({ port: 19000, auth: { token: "${ROUTER_TOK:-" + TOKEN + "}" } }));
+    s.ctx.env = {};
+    fs.rmSync(cursorFile(s.home));
+    assert.equal(s.run("cursor").code, 0);
+    assert.equal(JSON.parse(fs.readFileSync(cursorFile(s.home), "utf8")).mcpServers.acctmux.headers.Authorization, `Bearer ${TOKEN}`, "default value used");
+  } finally { s.clean(); }
+});
+
+test("turning auth off removes the stale Authorization header and ACCTMUX_AUTH on the next connect", () => {
+  const s = sandbox();
+  try {
+    const cfgFile = path.join(s.home, ".config", "acctmux", "config.json");
+    assert.equal(s.run("cursor").code, 0);
+    assert.equal(s.run("claude-desktop").code, 0);
+    const desktop = s.ctx.platform === "linux" ? path.join(s.home, ".config", "Claude", "claude_desktop_config.json") : null;
+    // a header and env var the user added themselves must survive
+    const cf = cursorFile(s.home);
+    const d = JSON.parse(fs.readFileSync(cf, "utf8")); d.mcpServers.acctmux.headers["X-Extra"] = "1"; fs.writeFileSync(cf, JSON.stringify(d));
+    const dd = JSON.parse(fs.readFileSync(desktop, "utf8")); dd.mcpServers.acctmux.env.KEEP = "1"; fs.writeFileSync(desktop, JSON.stringify(dd));
+    fs.writeFileSync(cfgFile, JSON.stringify({ port: 19000 }));
+    assert.equal(s.run("cursor").code, 0);
+    assert.equal(s.run("claude-desktop").code, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(cf, "utf8")).mcpServers.acctmux.headers, { "X-Extra": "1" });
+    const e = JSON.parse(fs.readFileSync(desktop, "utf8")).mcpServers.acctmux;
+    assert.deepEqual(e.env, { KEEP: "1" });
+    assert.ok(!JSON.stringify(e).includes(TOKEN));
+    // with nothing else left, the empty container goes too
+    fs.writeFileSync(cfgFile, JSON.stringify({ port: 19000, auth: { token: TOKEN } }));
+    fs.rmSync(cf);
+    assert.equal(s.run("cursor").code, 0);
+    fs.writeFileSync(cfgFile, JSON.stringify({ port: 19000 }));
+    assert.equal(s.run("cursor").code, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(cf, "utf8")).mcpServers.acctmux, { url: "http://[::1]:19000/mcp" });
+  } finally { s.clean(); }
+});

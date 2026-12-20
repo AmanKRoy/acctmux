@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { refreshDueAt, noteRefresh, minGapMs, toolsFingerprint } from "../lib/toolttl.mjs";
+import { refreshDueAt, noteRefresh, refreshCurrent, minGapMs, toolsFingerprint } from "../lib/toolttl.mjs";
 
 const mk = (ttl = 1000) => ({ u: { name: "u", toolsTtlMs: ttl }, toolsAt: 0 });
 
@@ -45,5 +45,30 @@ describe("tool list fingerprint", () => {
   test("a real difference does", () => {
     assert.notEqual(toolsFingerprint([t1, t2]), toolsFingerprint([t1]));
     assert.notEqual(toolsFingerprint([t1]), toolsFingerprint([{ ...t1, description: "y" }]));
+  });
+});
+
+describe("refresh bookkeeping (unit)", () => {
+  test("a list_changed that arrived during a refresh keeps the list dirty", () => {
+    const s = mk(); s.toolsGen = 3; s.toolsDirty = true;
+    const gen = s.toolsGen;
+    s.toolsGen++; s.toolsDirty = true; // notification while the read was in flight
+    noteRefresh(s, true, 5000, gen);
+    assert.equal(s.toolsDirty, true);
+    noteRefresh(s, true, 6000, s.toolsGen);
+    assert.equal(s.toolsDirty, false, "nothing arrived during this read");
+  });
+
+  test("a refresh through a retired or removed child is not current", () => {
+    const entry = {};
+    const s = { toolsAccount: "a", children: new Map([["a", entry]]) };
+    assert.equal(refreshCurrent(s, entry), true);
+    assert.equal(refreshCurrent(s, { retired: true }), false, "another entry");
+    entry.retired = true;
+    assert.equal(refreshCurrent(s, entry), false);
+    entry.retired = false; s.children.delete("a");
+    assert.equal(refreshCurrent(s, entry), false);
+    s.children.set("a", entry); s.removed = true;
+    assert.equal(refreshCurrent(s, entry), false);
   });
 });

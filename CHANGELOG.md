@@ -33,7 +33,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Security
 - Children never receive `ACCTMUX_TOKEN`, and `${ACCTMUX_TOKEN}` cannot be expanded into a child's config. Config `env` keys that load code before a program starts (`NODE_OPTIONS`, `LD_*`, `DYLD_*`, `PYTHONPATH`, `BASH_FUNC_*`, `npm_config_*` and others) are refused unless the upstream lists them in `allowUnsafeEnv`. **Upgrade note:** a config that sets one of them now fails to start until the key is added to `allowUnsafeEnv`; a plain `${NAME}` in the expanded fields is now expanded (write `$${NAME}` to keep it for a shell).
-- A `null` or non-string account selector no longer falls back to the default account.
+- A non-string account selector (a number, an object) is an error and no longer falls back to the default account. `null` counts as not given, as MCP clients often send it for optional fields: it never bypasses `requireAccount` or `requireAccountFor`, and uses the default account only when neither is set.
 
 ### Fixed
 - A tool listed twice by one upstream is offered once. Before, the duplicate counted as a name clash, so even a single upstream's tool was exposed as `<upstream>__<name>`. Tools are now checked one by one when an upstream loads: a tool without a usable name or input schema is dropped with one warning, a bad `outputSchema` or `description` is removed. (The MCP SDK already refuses a `tools/list` reply whose shape is invalid; that makes the one upstream unavailable, not the others.)
@@ -45,6 +45,16 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - A child's stderr is decoded as one UTF-8 stream, so a multi-byte character split across two chunks is no longer garbled in logs and login detection, and the kept tail never starts with half a surrogate pair.
 - A half-open probe that never settles no longer keeps its member out of rotation for good: it is treated as lost after the upstream's `callTimeoutMs` plus 60 s.
 - A quota error from a call that was already running no longer drops another call's half-open probe on the same member.
+- With `redactResults`, a `resources/read` result no longer carries the upstream's unredacted URI back to the client, and an object in `structuredContent` that merely looks like a content block (`type: "image"`, a `mimeType`) is scrubbed like any other data. Redaction also covers quoted and bare `key=value` secrets longer than 500 characters and values that only start with a `[REDACTED...]` marker.
+- `lib/ssrf.mjs`: a 301/302 redirect of a POST becomes a body-less GET, and any other method with a body is refused instead of forwarded to another origin (as 307/308 already were).
+- A FIFO given as a client `tokenFile` is rejected at config load instead of hanging startup.
+- A hot reload now logs `restart required for clients` when `clients` changed in the file (the comparison never saw the client map before).
+- Circuit breaker: a probe replaced after a cooldown can no longer close, reopen or free the probe that replaced it, and turning `breaker` off then on again starts from a clean count.
+- With `toolsTtlMs`, removing the account that refreshes the lists no longer stops refreshes for good; a refresh that finishes after a reload retired its child is discarded; a `list_changed` that arrives while a refresh runs is no longer lost. A reload that reads lists through a kept child no longer lets idle-kill close it.
+- A reload that only changes a tool description, `requireAccount`, `requireAccountFor` or a risk gate now notifies listening clients that the tool list changed.
+- `acctmux doctor` fails (instead of reporting a truncated count) when an upstream's `tools/list` has more than 100 pages, and still kills the child's process group when the child died before the check ended.
+- `acctmux connect` expands `${VAR}` in `auth.token` and `auth.tokenFile` like the router, and removes a stale `Authorization` header (or `ACCTMUX_AUTH`) when auth was turned off.
+- Audit rotation counts the `prev` hash field, so a chained log file never grows past `maxBytes`.
 
 ## [0.1.2] - 2026-11-22
 

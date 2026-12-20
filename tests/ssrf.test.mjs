@@ -180,3 +180,18 @@ test("safeFetch: 307/308 with a body is not resent to another origin; plain-obje
     await assert.rejects(p);
   } finally { await closeAll(a.s, b.s); }
 });
+
+test("safeFetch: 301/302 follow the fetch spec: POST becomes a body-less GET, other methods with a body are not forwarded cross-origin", async () => {
+  const seen = [];
+  const b = await listen((req, res) => { let d = ""; req.on("data", (c) => { d += c; }); req.on("end", () => { seen.push({ method: req.method, body: d }); res.end("b"); }); });
+  const a = await listen((req, res) => { res.writeHead(req.url === "/r301" ? 301 : 302, { Location: `http://127.0.0.1:${b.port}/` }).end(); });
+  const opts = { allowHosts: ["127.0.0.1"] };
+  try {
+    for (const path of ["/r301", "/r302"]) {
+      for (const method of ["PUT", "PATCH", "DELETE"]) await rejects(safeFetch(`http://127.0.0.1:${a.port}${path}`, { method, body: "payload" }, opts), /another origin/);
+    }
+    assert.deepEqual(seen, []);
+    await safeFetch(`http://127.0.0.1:${a.port}/r302`, { method: "POST", body: "payload" }, opts);
+    assert.deepEqual(seen, [{ method: "GET", body: "" }]);
+  } finally { await closeAll(a.s, b.s); }
+});

@@ -1,6 +1,6 @@
 import { test, before, after, describe } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import net from "node:net";
 import fs from "node:fs";
@@ -74,6 +74,15 @@ describe("loadClients (unit)", () => {
     assert.match(all, /exactly one of/);
     assert.match(all, /unknown upstream "nope"/);
     assert.match(all, /same token as clients\.d/);
+  });
+  test("a FIFO as tokenFile is rejected without blocking", () => {
+    const f = path.join(TMP, "fifo-token");
+    execFileSync("mkfifo", [f]);
+    const code = `import { loadClients } from ${JSON.stringify(path.join(HERE, "..", "lib", "clients.mjs"))};
+      const errs = []; loadClients({ x: { tokenFile: ${JSON.stringify(f)} } }, [], (e) => errs.push(e)); console.log(errs.join());`;
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { timeout: 4000, encoding: "utf8" });
+    assert.equal(r.error, undefined, "loadClients hung on a FIFO");
+    assert.match(r.stdout, /not a regular file/);
   });
   test("tokenFile must be mode 600", () => {
     const f = path.join(TMP, "tok");

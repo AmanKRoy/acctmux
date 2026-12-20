@@ -148,6 +148,24 @@ describe("Breaker (unit)", () => {
     assert.ok(b.admit("a").probe, "no verdict ever came: replaced");
   });
 
+  test("a replaced probe settling late cannot close, reopen or free the replacement probe", () => {
+    for (const verdict of ["success", "failure", "release"]) {
+      const { b, clock } = mk(1);
+      b.failure("a", false);
+      clock.t += 1000;
+      const first = b.admit("a");
+      clock.t += 1000;
+      const second = b.admit("a");
+      assert.ok(first.probe && second.probe && first.probeAt !== second.probeAt, verdict);
+      if (verdict === "success") b.success("a", first.probeAt);
+      else if (verdict === "failure") b.failure("a", first.probeAt, "late");
+      else b.release("a", first.probeAt);
+      assert.equal(b.admit("a").ok, false, `${verdict}: the replacement probe still owns the slot`);
+      b.success("a", second.probeAt);
+      assert.deepEqual(b.admit("a"), { ok: true, probe: false }, `${verdict}: the live probe closes it`);
+    }
+  });
+
   test("a straggler failing while open does not extend the pause", () => {
     const { b, clock } = mk(1);
     b.failure("a", false);
@@ -206,6 +224,17 @@ describe("failure classification and wrapper (unit)", () => {
     const ac = new AbortController(); ac.abort();
     for (let i = 0; i < 5; i++) await assert.rejects(run(async () => { throw code("CONNECTION_CLOSED"); }, { signal: ac.signal }));
     assert.ok((await run(async () => ({ upstream: true, result: {} }))).upstream);
+  });
+
+  test("turning the breaker off drops its state, so turning it on again starts clean", () => {
+    const s = { u: { name: "p", breaker: { failures: 2, cooldownMs: 1000 } } };
+    const b = breakerOf(s);
+    b.failure("a", false); b.failure("a", false);
+    assert.equal(b.admit("a").ok, false);
+    s.u = { name: "p", breaker: null };
+    assert.equal(breakerOf(s), null);
+    s.u = { name: "p", breaker: { failures: 2, cooldownMs: 1000 } };
+    assert.equal(breakerOf(s).admit("a").ok, true, "stale openUntil must not come back");
   });
 
   test("an upstream without the key is passed straight through", async () => {

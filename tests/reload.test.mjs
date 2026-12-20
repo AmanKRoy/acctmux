@@ -312,3 +312,23 @@ test("a symlinked config is watched, including editor-style replacement of the t
   await until(() => r.count(/reload \(file change\) applied/g) >= 1, "watch reload through symlink");
   assert.equal((await r.who("one__whoami", { account: "a" })).user, "l2");
 });
+
+test("a reload that only changes a tool description or a risk gate still notifies listening clients", async () => {
+  const { Client, StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
+  const up = (extra = {}) => fake("fk", { accounts: ["a"], ...extra });
+  const r = await startRouter(cfgOf([up()]));
+  const seen = [];
+  const client = new Client({ name: "t", version: "1" }, { versionNegotiation: { mode: "auto" }, listChanged: { tools: { onChanged: (err, tools) => { if (!err && tools) seen.push(tools); } } } });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://[::1]:${r.port}/mcp`)));
+  running.push({ kill: () => client.close().catch(() => {}) });
+  try {
+    await client.listTools();
+    r.write(cfgOf([up({ toolOverrides: { echo: { description: "brand new words" } } })]));
+    await r.reload();
+    await until(() => seen.some((t) => t.some((x) => x.description === "brand new words")), "list_changed after a description-only reload", 5000);
+    const before = seen.length;
+    r.write(cfgOf([up({ toolOverrides: { echo: { description: "brand new words" } }, requireAccount: true })]));
+    await r.reload();
+    await until(() => seen.length > before, "list_changed after a requireAccount-only reload", 5000);
+  } finally { await client.close().catch(() => {}); }
+});

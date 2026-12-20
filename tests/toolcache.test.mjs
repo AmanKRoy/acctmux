@@ -53,7 +53,7 @@ async function startRouter(config, { expectReady = true } = {}) {
       await sleep(60);
     }
   };
-  return { proc, exited, rpc, names, until, log: () => log, stop: () => proc.kill("SIGKILL") };
+  return { proc, file, exited, rpc, names, until, log: () => log, stop: () => proc.kill("SIGKILL") };
 }
 
 const toolsFile = (name, lines = "") => { const f = path.join(TMP, name); if (lines) fs.writeFileSync(f, lines); return f; };
@@ -182,6 +182,35 @@ describe("tool list TTL cache (router)", () => {
     assert.equal(spawns(), before, "listing did not start a process");
     await r.rpc("tools/call", { name: "echo", arguments: { text: "wake" } });
     await r.until((n) => n.includes("late"));
+    r.stop();
+  });
+
+  test("removing the account that refreshes the lists hands the refresh to a surviving one", async () => {
+    const f = toolsFile("moved.txt");
+    // No profileEnv: the surviving account's spawn spec stays identical, so only the removed account differs.
+    const r = await startRouter({ upstreams: [fake("fk", { profileEnv: undefined, toolsTtlMs: 300, env: { FAKE_TOOLS_FILE: f } })] });
+    await r.names();
+    const cfg = JSON.parse(fs.readFileSync(r.file, "utf8"));
+    cfg.upstreams[0].accounts = ["b"]; cfg.upstreams[0].defaultAccount = "b";
+    fs.writeFileSync(r.file, JSON.stringify(cfg));
+    r.proc.kill("SIGHUP");
+    for (const t0 = Date.now(); !/cached \d+ tools from fk b/.test(r.log()); await sleep(50)) if (Date.now() - t0 > 5000) throw new Error("reload did not reload the lists\n" + r.log());
+    fs.writeFileSync(f, "late\n");
+    await r.until((n) => n.includes("late"));
+    r.stop();
+  });
+
+  test("a reused live child is not idle-killed or closed while a reload reads its lists", async () => {
+    const f = toolsFile("reuse.txt");
+    const r = await startRouter({ idleMs: 400, upstreams: [fake("fk", { env: { FAKE_TOOLS_FILE: f, FAKE_LIST_DELAY: "1000" } })] });
+    await r.names();
+    const cfg = JSON.parse(fs.readFileSync(r.file, "utf8"));
+    cfg.upstreams[0].accounts = { a: {}, b: { env: { CHANGED: "1" } } }; // b is replaced, so the lists are re-read through the kept child a
+    fs.writeFileSync(r.file, JSON.stringify(cfg));
+    r.proc.kill("SIGHUP");
+    for (const t0 = Date.now(); !(r.log().includes("reload (SIGHUP)") && /cached \d+ tools from fk/.test(r.log().split("reload (SIGHUP)").pop())); await sleep(50)) if (Date.now() - t0 > 8000) throw new Error("no reload load\n" + r.log());
+    const after = r.log().split("reload (SIGHUP)").pop();
+    assert.ok(!/base load failed fk a/.test(after), after);
     r.stop();
   });
 

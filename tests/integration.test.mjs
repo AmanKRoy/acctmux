@@ -84,8 +84,14 @@ describe("search mode", () => {
 
 describe("reload and status details", () => {
   test("audit, redact, redactResults, searchMode and clients need a restart", () => {
-    for (const k of ["audit", "redact", "redactResults", "searchMode", "clients"])
+    for (const k of ["audit", "redact", "redactResults", "searchMode"])
       assert.deepEqual(restartRequired({ [k]: 1 }, { [k]: 2 }), [k]);
+    // clients is a Map of slug -> { hash: Buffer, ... } in the loaded config
+    const cl = (hash, allow) => new Map([["ro", { slug: "ro", hash: Buffer.from(hash, "hex"), allow }]]);
+    assert.deepEqual(restartRequired({ clients: cl("aa", ["x"]) }, { clients: cl("bb", ["x"]) }), ["clients"]);
+    assert.deepEqual(restartRequired({ clients: cl("aa", ["x"]) }, { clients: cl("aa", ["y"]) }), ["clients"]);
+    assert.deepEqual(restartRequired({ clients: cl("aa", ["x"]) }, { clients: new Map() }), ["clients"]);
+    assert.deepEqual(restartRequired({ clients: cl("aa", ["x"]) }, { clients: cl("aa", ["x"]) }), []);
   });
 
   test("the main token value is scrubbed from status messages", () => {

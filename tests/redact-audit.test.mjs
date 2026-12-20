@@ -178,6 +178,13 @@ describe("router: prompts and resources are scrubbed", () => {
       assert.equal(JSON.stringify(res.result?.contents?.[0]?.text ?? res).includes(GH), leaks, JSON.stringify(res));
     }
   });
+  test("resources/read does not re-insert a secret from the upstream URI", async () => {
+    const on = await startRouter({ redactResults: true, upstreams: [fake()] });
+    const uri = `acctmux://fk/a/${encodeURIComponent("fake:///x/" + GH)}`;
+    const res = await on.rpc("resources/read", { uri });
+    assert.ok(res.result?.contents?.length, JSON.stringify(res));
+    assert.ok(!JSON.stringify(res).includes(GH), JSON.stringify(res));
+  });
   test("a failing tools/call stays an error result and leaks no stderr", async () => {
     const r = await startRouter({ redactResults: true, upstreams: [fake({ env: { FAKE_EXTRA: "crash", FAKE_STDERR: "boom " + GH } })] });
     const out = await r.rpc("tools/call", { name: "crash", arguments: {} });

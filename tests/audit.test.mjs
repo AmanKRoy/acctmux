@@ -188,6 +188,16 @@ describe("audit unit", () => {
     for (let i = 1; i < 3; i++) assert.equal(JSON.parse(raw[i]).prev, sha(raw[i - 1]));
   });
 
+  test("with the hash chain on, no file grows past maxBytes", async () => {
+    for (let pad = 40; pad <= 160; pad += 9) { // line lengths vary, so some land in the window the chain field used to overflow
+      const f = path.join(dir(), `pad${pad}.jsonl`);
+      const a = createAudit({ file: f, chain: true, maxBytes: 1024, keep: 5 });
+      for (let i = 0; i < 40; i++) a.record({ tool: "t" + i, pad: "x".repeat(pad), args: {} });
+      await a.flush();
+      for (const x of [f, f + ".1", f + ".2"]) assert.ok(fs.statSync(x).size <= 1024, `${x}: ${fs.statSync(x).size}`);
+    }
+  });
+
   test("a chain continues from file.1 when the live file is missing", async () => {
     const f = path.join(dir(), "a.jsonl");
     let a = createAudit({ file: f, chain: true, maxBytes: 1024 });
