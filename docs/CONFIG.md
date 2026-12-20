@@ -220,6 +220,27 @@ Everything except `/_healthz` goes through the same checks as `/mcp`: the bearer
 
 `acctmux doctor` loads the config (an invalid config prints every error and exits 1), then for every account of every upstream starts the child the same way the router does, runs `initialize` and `tools/list`, and prints one line each: `OK   upstream/account: N tools` or `FAIL upstream/account: reason` (redacted). Four checks run at a time, each limited to 15 seconds (`ACCTMUX_DOCTOR_TIMEOUT_MS` changes that; it must be a positive integer of milliseconds, otherwise a warning is printed and 15000 is used). Every child's process group is stopped before the command ends. The exit code is 0 when all checks pass and 1 otherwise. Doctor starts the children, which can trigger an upstream's login flow (for upstreams without `authRequired`, the process may wait for an interactive login until the timeout), but makes no tool calls: the `warmup` call is skipped. An upstream configured with `authRequired` that asks for a login fails the check. Ctrl-C (SIGINT) or SIGTERM kills every child's process group and exits 130. Stop the running router first if it holds an exclusive lock on the same profiles.
 
+## Tool overrides
+`toolOverrides` (per upstream) renames, re-describes or disables tools without touching the upstream:
+```json
+"toolOverrides": {
+  "search": { "name": "notion_search", "description": "Search the Notion workspace" },
+  "delete_page": { "enabled": false }
+}
+```
+Keys are the tool's ORIGINAL names; every field is optional. Rules:
+- `policy` (`allow`/`deny`) and pool `tools` always use the original name (never the new one), so `deny: ["delete_page"]` still works after a rename and an `allow` list naming only the new name matches nothing. Renaming never widens access. At load the router warns when an override key names no tool (a typo'd `enabled: false` would leave the tool exposed) and when a policy or pool entry uses a new name instead of the original.
+- A renamed tool is reachable only under its new name. Calling the original name returns `Unknown tool`, exactly like a name that never existed. A disabled tool (`"enabled": false`) is hidden from `tools/list` and answers `Unknown tool` too.
+- `name` must match `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}` and must not contain `__` (reserved for upstream prefixes) and cannot be `search_tools`, `describe_tool` or `call_tool`. Two tools of one upstream cannot share a new name: the config is refused at startup. Because tool lists are only known at runtime, a rename that lands on another tool's current name is also refused at that point: the renamed tool is dropped, the other tool keeps its name, and the router logs the clash.
+- Prefixing (`prefix`, "Several upstreams") works on the new names, so renaming one of two clashing tools removes the clash. Prompts and resources are not affected.
+
+## Search mode
+`"searchMode": true` (top level, default `false`) replaces the tool list with three meta tools, for setups where dozens of tools cost too much context:
+- `search_tools` `{query, limit?}`: keyword search over tool names, descriptions, parameter names and upstream names. Returns `name: one-line description`, best match first (name hits count most; at most 50 results, default 10).
+- `describe_tool` `{name}`: the tool's full description and input schema, including the account selector.
+- `call_tool` `{name, arguments?}`: runs the tool through the same code path as a normal call, so policy, account selection, `requireAccount`, pools and overrides all apply.
+Names are the ones a normal client would see (overrides and clash prefixes applied). A tool that policy denies for every account, a disabled tool, and a renamed tool's original name behave exactly like an unknown name in all three meta tools. In search mode the inner tools cannot be called directly; only the meta tools are listed. The index follows tool list refreshes and name changes. The query is cut to 256 characters and 16 distinct words. Prompts and resources are not affected by search mode: `prompts/*` and `resources/*` work as usual.
+
 ## Tests
 `npm install && npm test` runs `node --test tests/` against a fake stdio upstream; no Google account is needed.
 Set `TEST_SDK_ROOT` to a directory holding `node_modules/@modelcontextprotocol/server` (plus `client` and `node`; defaults to the repo itself). Tests run with a throwaway `HOME`.
