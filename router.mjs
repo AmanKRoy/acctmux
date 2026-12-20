@@ -29,20 +29,27 @@ Env: ACCTMUX_{CONFIG,PORT,IDLE_MS,MAX_BODY,SOCKET,TOKEN}`);
 }
 
 const { state } = await import("./lib/runtime.mjs");
-const { loadAttempt, anyLoaded, closeEntry, signalGroup } = await import("./lib/workers.mjs");
+const { loadAttempt, anyLoaded, closeEntry, signalGroup, pendingGroups, settleGroups, beginDrain } = await import("./lib/workers.mjs");
 const { serve } = await import("./lib/http.mjs");
 const { flushAudit } = await import("./lib/surface.mjs");
 const { installReload, retiring, stopReloading } = await import("./lib/reloader.mjs");
 
 const servers = [];
+let closing = false;
 const shutdown = () => {
+  if (closing) return;
+  closing = true;
   stopReloading();
+  beginDrain(); // nothing may spawn a worker from here on, so the list below is complete
   const kids = [...state.values()].flatMap((s) => [...s.children.values()]).concat([...retiring]);
-  const groups = kids.map((e) => e.pid).filter(Boolean);
+  // pgid, not pid: a child that closed before this signal has cleared its pid but its group may still have members.
+  const groups = () => [...new Set([...kids.map((e) => e.pgid ?? e.pid).filter(Boolean), ...pendingGroups()])];
   // Exit once children and listeners are closed and no child process group is left; otherwise SIGKILL the groups at 3 s.
-  Promise.all([...kids.map(closeEntry), ...servers.map((sv) => new Promise((r) => sv.close(r))), flushAudit(1000)])
-    .then(() => { if (!groups.some((g) => signalGroup(g, 0))) process.exit(0); });
-  setTimeout(() => { for (const g of groups) signalGroup(g, "SIGKILL"); process.exit(0); }, 3000);
+  Promise.all([...kids.map(closeEntry), ...servers.map((sv) => new Promise((r) => sv.close(r)))])
+    .then(() => settleGroups(groups(), 2500))
+    .then(() => flushAudit(500)) // after the listeners closed, so the last requests' records are in it
+    .then(() => process.exit(0));
+  setTimeout(() => { for (const g of groups()) signalGroup(g, "SIGKILL"); process.exit(0); }, 3000);
 };
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
@@ -56,9 +63,18 @@ await serve(servers);
 installReload();
 
 const initial = [...state.values()].map(loadAttempt);
+// Give up only when nothing is loaded and nothing is still loading: a reload may have replaced the upstreams that failed.
+const loading = () => [...state.values()].map((s) => s.loading).filter(Boolean);
 Promise.all(initial).then(async () => {
-  if (anyLoaded()) return;
-  log("no upstream available");
-  await new Promise((r) => setTimeout(r, 300));
-  process.exit(1);
+  for (;;) {
+    await new Promise((r) => setImmediate(r)); // a reload queues its replacement load a tick after the old one ends
+    if (anyLoaded()) return;
+    const busy = loading();
+    if (busy.length) { await Promise.all(busy); continue; }
+    log("no upstream available");
+    await new Promise((r) => setTimeout(r, 300));
+    if (anyLoaded() || loading().length) continue;
+    await settleGroups(); // failed children's groups may still be waiting for their SIGKILL
+    process.exit(1);
+  }
 });
