@@ -14,6 +14,7 @@
   <a href="LICENSE"><img alt="Apache-2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
   <img alt="Node.js 22+" src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white">
   <img alt="MCP Streamable HTTP" src="https://img.shields.io/badge/MCP-Streamable%20HTTP-6D5BD0">
+  <a href="https://glama.ai/mcp/servers/AmanKRoy/acctmux"><img alt="AmanKRoy/acctmux MCP server" height="20" src="https://glama.ai/mcp/servers/AmanKRoy/acctmux/badges/score.svg"></a>
 </p>
 
 <p align="center">
