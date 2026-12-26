@@ -155,7 +155,8 @@ describe("reload config key", () => {
 async function startRouter(config, extra = {}, { link = false } = {}) {
   const port = await freePort();
   const file = path.join(TMP, `cfg-${port}.json`);
-  const write = (c) => { fs.writeFileSync(file, typeof c === "string" ? c : JSON.stringify({ port, sdkRoot: SDK_ROOT, ...c })); fs.chmodSync(file, 0o600); };
+  // Write beside the file and rename over it: a watcher must never read a truncated, half-written config.
+  const write = (c) => { fs.writeFileSync(`${file}.tmp`, typeof c === "string" ? c : JSON.stringify({ port, sdkRoot: SDK_ROOT, ...c }), { mode: 0o600 }); fs.renameSync(`${file}.tmp`, file); };
   write(config);
   let conf = file;
   if (link === "same") { conf = path.join(TMP, `same-${port}.json`); fs.symlinkSync(file, conf); } // link and target share a directory
